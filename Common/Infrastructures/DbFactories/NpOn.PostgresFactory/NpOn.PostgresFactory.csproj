@@ -4,7 +4,7 @@
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <RootNamespace>NpOn.PostgresDbFactory</RootNamespace>
+        <RootNamespace>Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory</RootNamespace>
     </PropertyGroup>
 
     <ItemGroup>
