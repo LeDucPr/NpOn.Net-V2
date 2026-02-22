@@ -19,8 +19,8 @@ HostPort: 40004
 HostDomain: "http://0.0.0.0"
 
 
-ConnectionString: "Server=localhost;Port=5432;Database=postgres;User Id=postgres;Password=REDACTED_PASSWORD;"
-ConnectionNumber: 100000
+ConnectionString: "Server=localhost;Port=5432;Database=sample_account_db;User Id=postgres;Password=REDACTED_PASSWORD"
+ConnectionNumber: 1000 #00
 
 IsUseRedisCache: true
 RedisConnectString: "localhost:6379,user=default,password=NpOn.Net-V2_Dragonfly"
