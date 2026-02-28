@@ -19,7 +19,7 @@ HostPort: 40004
 HostDomain: "http://0.0.0.0"
 
 
-ConnectionString: "Server=localhost;Port=5432;Database=sample_account_db;User Id=postgres;Password=REDACTED_PASSWORD"
+ConnectionString: "Host=localhost;Port=5432;Username=postgres;Password=password;Database=account;"
 ConnectionNumber: 1000 #00
 
 IsUseRedisCache: true
