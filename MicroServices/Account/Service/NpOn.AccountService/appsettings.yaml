@@ -20,8 +20,8 @@ IsUseEnableUnencryptedMode: true
 HostPort: 40004
 HostDomain: "http://0.0.0.0"
 WorkerThreadMin: 2500
-
-
+  
+IsUsePostgres: true
 PostgresConnectionString: "Host=192.168.1.11;Port=5432;Username=postgres;Password=password;Database=account;"
 PostgresConnectionNumber: 100 #00
 
