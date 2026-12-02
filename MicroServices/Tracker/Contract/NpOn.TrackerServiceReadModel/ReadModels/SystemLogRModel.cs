@@ -1,4 +1,4 @@
-using Common.Extensions.NpOn.CommonMode;
+﻿using Common.Extensions.NpOn.CommonMode;
 using MicroServices.Tracker.Definitions.NpOn.TrackerEnum;
 using ProtoBuf;
 
