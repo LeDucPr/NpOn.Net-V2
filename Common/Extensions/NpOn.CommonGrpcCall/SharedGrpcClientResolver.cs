@@ -82,6 +82,9 @@ public static class SharedGrpcClientResolverExtensions
 
         int keepAliveDelaySec = EApplicationConfiguration.KeepAlivePingDelaySeconds.GetAppSettingConfig().AsDefaultInt();
         int keepAliveTimeoutSec = EApplicationConfiguration.KeepAlivePingTimeoutSeconds.GetAppSettingConfig().AsDefaultInt();
+        int maxMessageSizeBytes = InterServiceAuthConfigHelper.GetGrpcMaxMessageSizeBytes();
+        int timeoutSeconds = InterServiceAuthConfigHelper.GetGrpcTimeoutSeconds();
+        int maxConnectionsPerServer = InterServiceAuthConfigHelper.GetGrpcMaxConnectionsPerServer();
 
         SocketsHttpHandler socketsHttpHandler = new SocketsHttpHandler()
         {
@@ -89,7 +92,9 @@ public static class SharedGrpcClientResolverExtensions
             PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan,
             EnableMultipleHttp2Connections = true, // allows channel to add additional HTTP/2 connections
             EnableMultipleHttp3Connections = authMode != EInterServiceAuthMode.ServiceMesh,
-            MaxConnectionsPerServer = int.MaxValue
+            MaxConnectionsPerServer = maxConnectionsPerServer,
+            ConnectTimeout = TimeSpan.FromSeconds(
+                Math.Min(timeoutSeconds, InterServiceAuthConfigHelper.DefaultGrpcConnectTimeoutSeconds))
         };
 
         if (keepAliveDelaySec > 0)
@@ -140,8 +145,8 @@ public static class SharedGrpcClientResolverExtensions
         grpcClientFactoryOptions.ChannelOptionsActions.Add(option =>
         {
             option.HttpHandler = socketsHttpHandler;
-            option.MaxReceiveMessageSize = int.MaxValue;
-            option.MaxSendMessageSize = int.MaxValue;
+            option.MaxReceiveMessageSize = maxMessageSizeBytes;
+            option.MaxSendMessageSize = maxMessageSizeBytes;
             if (authMode != EInterServiceAuthMode.Mtls)
             {
                 option.Credentials = ChannelCredentials.Insecure;

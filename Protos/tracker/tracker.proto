@@ -16,6 +16,24 @@ message TrackerLogAddCommand {
   string message = 4;
   repeated int32 tracker_log_types = 5;
   map<string, string> attributes = 6;
+  string trace_id = 7;
+  string correlation_id = 8;
+  string service_name = 9;
+  string action_name = 10;
+  int32 category = 11;
+  int32 severity_bucket = 12;
+  bool is_success = 13;
+  bool has_warning = 14;
+  int32 status_code = 15;
+  double duration_ms = 16;
+  string query_code = 17;
+  string error_code = 18;
+  string error_message = 19;
+  string input_payload = 20;
+  string output_summary = 21;
+  string client_ip = 22;
+  string account_id = 23;
+  string process_uid = 24;
 }
 
 message TrackerLogsPushCommand {

@@ -1,0 +1,167 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tracker-service
+  namespace: npon-v2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tracker-service
+  namespace: npon-v2
+  labels:
+    app: tracker-service
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: "/metrics"
+    prometheus.io/port: "40003"
+spec:
+  clusterIP: None
+  ports:
+    - name: envoy-mtls
+      port: 15443
+      targetPort: 15443
+    - name: metrics
+      port: 40003
+      targetPort: 40003
+  selector:
+    app: tracker-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracker-service
+  namespace: npon-v2
+  labels:
+    app: tracker-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tracker-service
+  template:
+    metadata:
+      labels:
+        app: tracker-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "40003"
+    spec:
+      serviceAccountName: tracker-service
+      containers:
+        - name: tracker-service
+          image: ghcr.io/leducpr/tracker-service:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 40003
+              name: metrics
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          env:
+            - name: AppName
+              value: "TrackerService"
+            - name: ASPNETCORE_URLS
+              value: "http://127.0.0.1:40003"
+            - name: HostDomain
+              value: "http://127.0.0.1"
+            - name: HostPort
+              value: "40003"
+            - name: GeneralServiceUrl
+              value: "http://127.0.0.1:15000"
+            - name: AccountServiceUrl
+              value: "http://127.0.0.1:15004"
+            - name: TrackerServiceUrl
+              value: "http://127.0.0.1:40003"
+            - name: IsUseClickhouse
+              value: "true"
+            - name: ClickHouseConnectionString
+              value: "Host=clickhouse.npon-v2.svc.cluster.local;Port=8123;User=default;Password=password;Database=np_on_db;"
+            - name: ClickhouseConnectionNumber
+              value: "100"
+            - name: IsUseRedisCache
+              value: "true"
+            - name: RedisConnectString
+              value: "dragonfly.npon-v2.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: IsUseKafka
+              value: "true"
+            - name: KafkaConnection
+              value: "redpanda.npon-v2.svc.cluster.local:9092"
+            - name: SaslUsername
+              value: "npon_admin"
+            - name: SaslPassword
+              value: "npon_admin_pass"
+            - name: InterServiceAuthMode
+              value: "ServiceMesh"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,TrackerService"
+            - name: GrpcMaxMessageSizeBytes
+              value: "31457280"
+            - name: GrpcTimeoutSeconds
+              value: "60"
+          readinessProbe:
+            httpGet:
+              path: /healthz/app
+              port: 15021
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz/app
+              port: 15021
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+
+        - name: envoy
+          image: envoyproxy/envoy:v1.31-latest
+          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "2"]
+          ports:
+            - containerPort: 15443
+              name: envoy-mtls
+            - containerPort: 15021
+              name: healthz
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/envoy/envoy.yaml
+              subPath: envoy-tracker.yaml
+              readOnly: true
+            - name: mesh-certs
+              mountPath: /certs
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 15021
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 15021
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+      volumes:
+        - name: envoy-config
+          configMap:
+            name: npon-envoy-3b-config
+        - name: mesh-certs
+          secret:
+            secretName: npon-mesh-certs-tracker
+            optional: true

@@ -1,0 +1,117 @@
+using System.Globalization;
+using System.Text.Json;
+using Common.Extensions.NpOn.CommonGrpcContract;
+using Common.Infrastructures.DbFactories.NpOn.ClickHouseFactory;
+using Common.Infrastructures.NpOn.KafkaExtCm.Events;
+using Common.Infrastructures.NpOn.KafkaExtCm.Senders;
+using MicroServices.Tracker.Contract.NpOn.TrackerServiceDomain.Domains;
+using MicroServices.Tracker.Definitions.NpOn.TrackerEnum;
+using ProtoBuf;
+
+namespace MicroServices.Tracker.Service.NpOn.TrackerService.Services;
+
+public interface ITrackerLogBatchSink
+{
+    Task<bool> WriteBatchAsync(
+        ETrackerSeverityBucket bucket,
+        IReadOnlyList<SystemLog> batch,
+        CancellationToken cancellationToken = default);
+}
+
+[ProtoContract]
+public sealed class TrackerLogKafkaBatchEvent : CommonMessageContent
+{
+    [ProtoMember(1)] public string Topic { get; set; } = string.Empty;
+    [ProtoMember(2)] public int SeverityBucket { get; set; }
+    [ProtoMember(3)] public int Count { get; set; }
+    [ProtoMember(4)] public DateTime TimestampUtc { get; set; }
+}
+
+public sealed class ClickHouseKafkaTrackerLogSink(
+    ILogger<ClickHouseKafkaTrackerLogSink> logger,
+    IClickHouseFactoryWrapper? clickHouseFactoryWrapper = null,
+    IKafkaProducer? kafkaProducer = null
+) : ITrackerLogBatchSink
+{
+    public async Task<bool> WriteBatchAsync(
+        ETrackerSeverityBucket bucket,
+        IReadOnlyList<SystemLog> batch,
+        CancellationToken cancellationToken = default)
+    {
+        if (batch.Count == 0)
+            return true;
+
+        bool clickHouseSucceeded = true;
+
+        if (clickHouseFactoryWrapper != null)
+        {
+            try
+            {
+                var result = await clickHouseFactoryWrapper.Add(batch);
+                if (result?.Status != true)
+                {
+                    clickHouseSucceeded = false;
+                    logger.LogError(
+                        "ClickHouse batch insert failed for severity partition {Bucket} (Count={Count}, Status={Status}, QueryTimeMs={QueryTimeMs})",
+                        bucket,
+                        batch.Count,
+                        result?.Status,
+                        result?.QueryTimeMilliseconds);
+                }
+            }
+            catch (Exception ex)
+            {
+                clickHouseSucceeded = false;
+                logger.LogError(
+                    ex,
+                    "ClickHouse batch insert threw exception for severity partition {Bucket} (Count={Count})",
+                    bucket,
+                    batch.Count);
+            }
+        }
+
+        if (kafkaProducer != null)
+        {
+            try
+            {
+                string topic = TrackerLogPartitionChannelOptions.GetKafkaTopic(bucket);
+                string bucketLabel = bucket.ToBucketLabel();
+                var kafkaEvent = new KafkaEvent<TrackerLogKafkaBatchEvent>
+                {
+                    EventType = topic,
+                    StringContent = JsonSerializer.Serialize(new
+                    {
+                        topic,
+                        severity_bucket = bucketLabel,
+                        count = batch.Count,
+                        logs = batch
+                    }),
+                    Headers = new Dictionary<string, string>
+                    {
+                        ["kafka_topic"] = topic,
+                        ["severity_bucket"] = bucketLabel,
+                        ["batch_count"] = batch.Count.ToString(CultureInfo.InvariantCulture)
+                    },
+                    MessageContent = new TrackerLogKafkaBatchEvent
+                    {
+                        Topic = topic,
+                        SeverityBucket = (int)bucket,
+                        Count = batch.Count,
+                        TimestampUtc = DateTime.UtcNow
+                    }
+                };
+                kafkaProducer.AddEvent(kafkaEvent);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Kafka partition publish failed for severity partition {Bucket} (Count={Count})",
+                    bucket,
+                    batch.Count);
+            }
+        }
+
+        return clickHouseSucceeded;
+    }
+}

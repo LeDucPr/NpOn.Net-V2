@@ -25,7 +25,7 @@ public abstract class GrpcInterceptorBase(
         ClientInterceptorContext<TRequest, TResponse> context,
         AsyncUnaryCallContinuation<TRequest, TResponse> continuation)
     {
-        AddCallerMetadata(ref context);
+        AddCallerMetadata(ref context, applyDefaultDeadline: true);
         var call = continuation(request, context);
 
         if (!isUseLogUnaryCall)
@@ -44,7 +44,7 @@ public abstract class GrpcInterceptorBase(
         ClientInterceptorContext<TRequest, TResponse> context,
         AsyncClientStreamingCallContinuation<TRequest, TResponse> continuation)
     {
-        AddCallerMetadata(ref context);
+        AddCallerMetadata(ref context, applyDefaultDeadline: true);
         var call = continuation(context);
 
         if (!isUseLogClientStreamingCall)
@@ -113,13 +113,21 @@ public abstract class GrpcInterceptorBase(
     protected virtual void WriteHeader() { } // Legacy hook kept for backward compatibility
     protected virtual void WriteCallHeaders(Metadata headers) => WriteHeader();
 
-    private void AddCallerMetadata<TRequest, TResponse>(ref ClientInterceptorContext<TRequest, TResponse> context)
+    private void AddCallerMetadata<TRequest, TResponse>(
+        ref ClientInterceptorContext<TRequest, TResponse> context,
+        bool applyDefaultDeadline = false)
         where TRequest : class
         where TResponse : class
     {
         Metadata header = headerConfig.CloneHeader();
         WriteCallHeaders(header);
         var options = context.Options.WithHeaders(header);
+        if (applyDefaultDeadline && !options.Deadline.HasValue)
+        {
+            options = options.WithDeadline(
+                DateTime.UtcNow.AddSeconds(InterServiceAuthConfigHelper.GetGrpcTimeoutSeconds()));
+        }
+
         context = new ClientInterceptorContext<TRequest, TResponse>(context.Method, context.Host, options);
     }
 

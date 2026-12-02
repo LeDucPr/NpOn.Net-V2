@@ -8,8 +8,6 @@ services:
       - ./certs:/certs:ro
     ports:
       - "15443:15443"
-      - "15004:15004"
-      - "15000:15000"
     networks:
       - npon-envoy-mesh-net
     restart: unless-stopped

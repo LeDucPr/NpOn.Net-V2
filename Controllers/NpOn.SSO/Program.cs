@@ -1,6 +1,7 @@
 using Common.Applications.ApplicationsExtensions.NpOn.AddGrpcAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Middlewares;
+using Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
 using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonHttpApplication;
 using Common.Extensions.NpOn.CommonEnums;
@@ -18,6 +19,12 @@ namespace Controllers.NpOn.SSO;
 
 public sealed class Program : HttpCommonProgram
 {
+    protected override EInterServiceIdentity[] AllowedInterServiceIdentities =>
+    [
+        EInterServiceIdentity.AccountService,
+        EInterServiceIdentity.GeneralService
+    ];
+
     private Program(string[] args) : base(args)
     {
     }
@@ -52,7 +59,8 @@ public sealed class Program : HttpCommonProgram
         }
 
         services.UseCorsDefaultMode() // cors
-            .UseTokenValidatorDefaultMode(); // valid custom logic for yours 
+            .UseTokenValidatorDefaultMode() // valid custom logic for yours 
+            .AddTrackerLogPipeline();
 
         int grpcHostPort = EApplicationConfiguration.PublicGrpcHostPort.GetAppSettingConfig().AsDefaultInt();
         if (grpcHostPort != 0 && protocols != null)
@@ -102,6 +110,8 @@ public sealed class Program : HttpCommonProgram
 
     protected override Task ConfigurePipeline(WebApplication app)
     {
+        app.UseTrackerGatewayLogging();
+
         app.MapGrpcService<SsoAccountProtoGrpcService>();
         app.MapGrpcService<AccountController>();
 

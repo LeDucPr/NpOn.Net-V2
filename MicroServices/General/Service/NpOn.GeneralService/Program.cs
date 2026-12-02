@@ -21,6 +21,13 @@ namespace MicroServices.General.Service.NpOn.GeneralService;
 public sealed class Program : HttpCommonProgram
 {
     protected override bool UseControllers => false;
+    protected override EInterServiceIdentity[] AllowedInterServiceIdentities =>
+    [
+        EInterServiceIdentity.Sso,
+        EInterServiceIdentity.AccountService,
+        EInterServiceIdentity.GeneralService,
+        EInterServiceIdentity.TrackerService
+    ];
 
     private Program(string[] args) : base(args)
     {

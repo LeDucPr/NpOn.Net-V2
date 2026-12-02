@@ -178,6 +178,13 @@ Mọi AI Bot khi truy cập hệ thống cần tham chiếu các tài liệu và
 - **Kỹ năng Chẩn đoán sự cố**: [.agents/skills/troubleshooting-diagnostics/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/troubleshooting-diagnostics/SKILL.md)
 - **Kỹ năng Review Code Đỉnh Cao (Google/Microsoft)**: [.agents/skills/code-review-excellence/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/code-review-excellence/SKILL.md)
 - **Kỹ năng Rà Soát Bảo Mật (OWASP API Top 10/CWE)**: [.agents/skills/security-audit-hardening/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/security-audit-hardening/SKILL.md)
+- **Từ điển Thuật ngữ Song ngữ**: [GLOSSARY.md](file:///d:/LeDucPr/NpOn.Net-V2/GLOSSARY.md)
+- **Kỹ năng Chuẩn hóa & Dịch thuật ngữ Song ngữ**: [.agents/skills/bilingual-glossary-documentation/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/bilingual-glossary-documentation/SKILL.md)
+- **Kỹ năng Cổng vào SSO & BFF (`Controllers/NpOn.SSO`)**: [.agents/skills/service-sso-gateway/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/service-sso-gateway/SKILL.md)
+- **Kỹ năng Dịch vụ Định danh (`MicroServices/Account`)**: [.agents/skills/service-account/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/service-account/SKILL.md)
+- **Kỹ năng Quản trị Truy vấn Trung tâm (`MicroServices/General`)**: [.agents/skills/service-general/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/service-general/SKILL.md)
+- **Kỹ năng Thu thập Log & Giám sát (`MicroServices/Tracker`)**: [.agents/skills/service-tracker/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/service-tracker/SKILL.md)
+- **Kỹ năng Di trú Đa Engine (`MicroServices/Migration`)**: [.agents/skills/service-migration/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/service-migration/SKILL.md)
 
 ---
 

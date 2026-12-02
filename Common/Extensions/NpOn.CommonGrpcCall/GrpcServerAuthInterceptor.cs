@@ -20,6 +20,7 @@ public class GrpcServerAuthMiddleware
     private readonly string _serviceMeshTrustDomain;
     private readonly IReadOnlyList<IpCidrRule> _trustedProxies;
     private readonly HashSet<string>? _allowedIdentities;
+    private readonly bool _protectAllNonAnonymousEndpoints;
 
     public GrpcServerAuthMiddleware(
         RequestDelegate next,
@@ -36,7 +37,8 @@ public class GrpcServerAuthMiddleware
             useMtls ? EInterServiceAuthMode.Mtls : EInterServiceAuthMode.Jwt,
             null,
             null,
-            null)
+            null,
+            false)
     {
     }
 
@@ -49,7 +51,8 @@ public class GrpcServerAuthMiddleware
         EInterServiceAuthMode authMode,
         string? serviceMeshTrustDomain = null,
         IReadOnlyCollection<string>? trustedProxyIps = null,
-        IReadOnlyCollection<string>? allowedIdentities = null)
+        IReadOnlyCollection<string>? allowedIdentities = null,
+        bool protectAllNonAnonymousEndpoints = false)
     {
         _ = useMtls;
         _next = next;
@@ -57,6 +60,7 @@ public class GrpcServerAuthMiddleware
         _logger = logger;
         _requireAuth = requireAuth;
         _authMode = authMode;
+        _protectAllNonAnonymousEndpoints = protectAllNonAnonymousEndpoints;
         _serviceMeshTrustDomain = !string.IsNullOrWhiteSpace(serviceMeshTrustDomain)
             ? serviceMeshTrustDomain.Trim()
             : InterServiceAuthConfigHelper.GetServiceMeshTrustDomain();
@@ -81,13 +85,21 @@ public class GrpcServerAuthMiddleware
             return;
         }
 
-        // GrpcServerAuthMiddleware strictly protects inter-service gRPC traffic.
         var endpoint = context.GetEndpoint();
         bool isAllowAnonymous = endpoint?.Metadata.GetMetadata<IAllowAnonymous>() != null;
+        if (isAllowAnonymous)
+        {
+            await _next(context);
+            return;
+        }
+
         bool isGrpc = context.Request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true;
         bool isRestApi = context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
 
-        if (isAllowAnonymous || isRestApi || !isGrpc)
+        // Mixed Gateway mode (Controllers + gRPC on same port):
+        // REST /api calls are authenticated by JWT/Cookie + PermissionValidationMiddleware,
+        // whereas gRPC calls (even on /api/*) and strict internal microservice endpoints MUST pass inter-service auth.
+        if (!_protectAllNonAnonymousEndpoints && !isGrpc && isRestApi)
         {
             await _next(context);
             return;
@@ -156,10 +168,15 @@ public class GrpcServerAuthMiddleware
 
     private bool TryAuthenticateServiceMesh(HttpContext context)
     {
-        if (!IsTrustedProxy(context.Connection.RemoteIpAddress))
+        var peerIp = context.Items.TryGetValue(DefaultHeaderConstant.RawRemoteIpContextItemKey, out var rawObj) &&
+                     rawObj is IPAddress rawIp
+            ? rawIp
+            : context.Connection.RemoteIpAddress;
+
+        if (!IsTrustedProxy(peerIp))
         {
             _logger.LogWarning("ServiceMesh authentication failed: untrusted remote IP {RemoteIpAddress}",
-                context.Connection.RemoteIpAddress);
+                peerIp);
             return false;
         }
 
@@ -470,7 +487,8 @@ public static class GrpcServerAuthMiddlewareExtensions
         EInterServiceAuthMode authMode,
         string? serviceMeshTrustDomain = null,
         IReadOnlyCollection<string>? trustedProxyIps = null,
-        IReadOnlyCollection<string>? allowedIdentities = null)
+        IReadOnlyCollection<string>? allowedIdentities = null,
+        bool protectAllNonAnonymousEndpoints = false)
     {
         return builder.UseMiddleware<GrpcServerAuthMiddleware>(
             requireAuth,
@@ -478,6 +496,26 @@ public static class GrpcServerAuthMiddlewareExtensions
             authMode,
             serviceMeshTrustDomain ?? string.Empty,
             trustedProxyIps ?? Array.Empty<string>(),
-            allowedIdentities ?? Array.Empty<string>());
+            allowedIdentities ?? Array.Empty<string>(),
+            protectAllNonAnonymousEndpoints);
+    }
+
+    public static IApplicationBuilder UseGrpcServerAuth(
+        this IApplicationBuilder builder,
+        bool requireAuth,
+        EInterServiceAuthMode authMode,
+        EInterServiceIdentity[] allowedIdentities,
+        string? serviceMeshTrustDomain = null,
+        IReadOnlyCollection<string>? trustedProxyIps = null,
+        bool protectAllNonAnonymousEndpoints = false)
+    {
+        var resolvedIdentities = InterServiceAuthConfigHelper.ResolveIdentityAliases(allowedIdentities);
+        return builder.UseGrpcServerAuth(
+            requireAuth,
+            authMode,
+            serviceMeshTrustDomain,
+            trustedProxyIps,
+            resolvedIdentities,
+            protectAllNonAnonymousEndpoints);
     }
 }

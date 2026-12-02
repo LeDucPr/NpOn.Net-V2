@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <OutputType>Library</OutputType>
+        <RootNamespace>Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Google.Protobuf" />
+        <PackageReference Include="Grpc.Core.Api" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\..\..\Protos\NpOn.Tracker.Proto\NpOn.Tracker.Proto.csproj" />
+        <ProjectReference Include="..\..\..\Extensions\NpOn.CommonEnums\NpOn.CommonEnums.csproj" />
+        <ProjectReference Include="..\..\..\Extensions\NpOn.CommonHeaderConfig\NpOn.CommonHeaderConfig.csproj" />
+        <ProjectReference Include="..\..\..\Extensions\NpOn.CommonMode\NpOn.CommonMode.csproj" />
+        <ProjectReference Include="..\..\..\Extensions\NpOn.CommonGrpcCall\NpOn.CommonGrpcCall.csproj" />
+    </ItemGroup>
+
+</Project>

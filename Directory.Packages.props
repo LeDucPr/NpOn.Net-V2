@@ -72,6 +72,7 @@
     <PackageVersion Include="NpOn.RabbitMqAppExtUse" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.RedisAppExtUse" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.TokenValidatorExtUse" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.TrackerLogAppExtUse" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.YugaByteAppExtUse" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.ZeroMqAppExtUse" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.CommonApplication" Version="$(NpOnPackageVersion)" />

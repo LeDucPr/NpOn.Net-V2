@@ -10,6 +10,8 @@
     <ItemGroup>
         <PackageReference Include="Grpc.AspNetCore"/>
         <PackageReference Include="NpOn.AddGrpcAppExtUse" />
+        <PackageReference Include="NpOn.KafkaAppExtUse" />
+        <PackageReference Include="NpOn.KafkaExtCm" />
         <PackageReference Include="NpOn.RedisAppExtUse" />
         <PackageReference Include="NpOn.ZeroMqAppExtUse" />
         <PackageReference Include="NpOn.CommonHttpApplication" />
@@ -27,6 +29,7 @@
       <ProjectReference Include="..\..\Contract\NpOn.TrackerServiceCommand\NpOn.TrackerServiceCommand.csproj" />
       <ProjectReference Include="..\..\Contract\NpOn.TrackerServiceDomain\NpOn.TrackerServiceDomain.csproj" />
       <ProjectReference Include="..\..\Definitions\NpOn.TrackerConstant\NpOn.TrackerConstant.csproj" />
+      <ProjectReference Include="..\..\Definitions\NpOn.TrackerEnum\NpOn.TrackerEnum.csproj" />
       <ProjectReference Include="..\..\StorageAdapter\NpOn.ITrackerStorageAdapter\NpOn.ITrackerStorageAdapter.csproj" />
       <ProjectReference Include="..\..\StorageAdapter\NpOn.TrackerStorageAdapter\NpOn.TrackerStorageAdapter.csproj" />
       <ProjectReference Include="..\NpOn.ITrackerService\NpOn.ITrackerService.csproj" />

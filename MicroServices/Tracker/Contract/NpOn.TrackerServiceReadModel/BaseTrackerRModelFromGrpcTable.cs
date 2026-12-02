@@ -6,6 +6,7 @@ namespace MicroServices.Tracker.Contract.NpOn.TrackerServiceReadModel;
 
 [ProtoContract]
 [ProtoInclude(100, typeof(SystemLogRModel))]
+[ProtoInclude(101, typeof(SystemLogMinuteStatsRModel))]
 public abstract class BaseTrackerRModelFromGrpcTable : NpOnBaseGrpcObject
 {
     [ProtoMember(1)] public DateTime? CreatedAt { get; set; }
