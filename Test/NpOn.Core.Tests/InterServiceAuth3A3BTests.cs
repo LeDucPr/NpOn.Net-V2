@@ -7,6 +7,7 @@ using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HeaderConfig;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -606,5 +607,181 @@ public class InterServiceAuth3A3BTests
         }
 
         await app.StopAsync();
+    }
+
+    [Fact]
+    public void GrpcDefaults_ShouldEnforce30MbPayloadAnd60sTimeout()
+    {
+        Assert.Equal(30 * 1024 * 1024, InterServiceAuthConfigHelper.DefaultGrpcMaxMessageSizeBytes);
+        Assert.Equal(60, InterServiceAuthConfigHelper.DefaultGrpcTimeoutSeconds);
+        Assert.Equal(128, InterServiceAuthConfigHelper.DefaultGrpcMaxConnectionsPerServer);
+    }
+
+    [Fact]
+    public async Task EnumWhitelist_ResolveIdentityAliases_ShouldMatchMtlsAndK8sSpiffeNames()
+    {
+        var aliases = InterServiceAuthConfigHelper.ResolveIdentityAliases([EInterServiceIdentity.Sso]);
+        Assert.Contains("SSO", aliases);
+        Assert.Contains("sso", aliases);
+        Assert.Contains("sso-controller", aliases);
+
+        var sp = new SimpleServiceProvider();
+        var middleware = new GrpcServerAuthMiddleware(
+            _ => Task.CompletedTask,
+            sp,
+            NullLogger<GrpcServerAuthMiddleware>.Instance,
+            requireAuth: true,
+            useMtls: false,
+            authMode: EInterServiceAuthMode.ServiceMesh,
+            serviceMeshTrustDomain: "cluster.local",
+            trustedProxyIps: ["127.0.0.1", "::1"],
+            allowedIdentities: aliases.ToArray(),
+            protectAllNonAnonymousEndpoints: true);
+
+        var allowedCtx = new DefaultHttpContext();
+        allowedCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        allowedCtx.Request.Path = "/AccountService/GetInfo";
+        allowedCtx.Request.ContentType = "application/grpc";
+        allowedCtx.Request.Headers[DefaultHeaderConstant.GrpcForwardedClientCert] =
+            "URI=spiffe://cluster.local/ns/npon-v2/sa/sso-controller";
+
+        await middleware.InvokeAsync(allowedCtx);
+        Assert.Equal(StatusCodes.Status200OK, allowedCtx.Response.StatusCode);
+        Assert.Equal("sso-controller", allowedCtx.Items["ServiceName"]);
+
+        var rejectedCtx = new DefaultHttpContext();
+        rejectedCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        rejectedCtx.Request.Path = "/AccountService/GetInfo";
+        rejectedCtx.Request.ContentType = "application/grpc";
+        rejectedCtx.Request.Headers[DefaultHeaderConstant.GrpcForwardedClientCert] =
+            "URI=spiffe://cluster.local/ns/npon-v2/sa/general-service";
+
+        await middleware.InvokeAsync(rejectedCtx);
+        Assert.Equal(StatusCodes.Status401Unauthorized, rejectedCtx.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task MicroserviceStrictMode_ShouldRejectNonGrpcAndApiRoutesWithoutInterServiceAuth()
+    {
+        var sp = new SimpleServiceProvider();
+        var middleware = new GrpcServerAuthMiddleware(
+            _ => Task.CompletedTask,
+            sp,
+            NullLogger<GrpcServerAuthMiddleware>.Instance,
+            requireAuth: true,
+            useMtls: false,
+            authMode: EInterServiceAuthMode.ServiceMesh,
+            serviceMeshTrustDomain: "cluster.local",
+            trustedProxyIps: ["127.0.0.1", "::1"],
+            allowedIdentities: InterServiceAuthConfigHelper.ResolveIdentityAliases([EInterServiceIdentity.Sso]).ToArray(),
+            protectAllNonAnonymousEndpoints: true);
+
+        // 1. GET /metrics without inter-service auth -> 401
+        var metricsCtx = new DefaultHttpContext();
+        metricsCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        metricsCtx.Request.Method = HttpMethods.Get;
+        metricsCtx.Request.Path = "/metrics";
+        await middleware.InvokeAsync(metricsCtx);
+        Assert.Equal(StatusCodes.Status401Unauthorized, metricsCtx.Response.StatusCode);
+
+        // 2. GET /api/internal without inter-service auth -> 401
+        var apiCtx = new DefaultHttpContext();
+        apiCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        apiCtx.Request.Method = HttpMethods.Get;
+        apiCtx.Request.Path = "/api/internal";
+        await middleware.InvokeAsync(apiCtx);
+        Assert.Equal(StatusCodes.Status401Unauthorized, apiCtx.Response.StatusCode);
+
+        // 3. POST /AccountService/GetInfo with application/json without inter-service auth -> 401
+        var jsonCtx = new DefaultHttpContext();
+        jsonCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        jsonCtx.Request.Method = HttpMethods.Post;
+        jsonCtx.Request.Path = "/AccountService/GetInfo";
+        jsonCtx.Request.ContentType = "application/json";
+        await middleware.InvokeAsync(jsonCtx);
+        Assert.Equal(StatusCodes.Status401Unauthorized, jsonCtx.Response.StatusCode);
+
+        // 4. Endpoint decorated with [AllowAnonymous] -> passes (200)
+        bool anonNextCalled = false;
+        var anonMiddleware = new GrpcServerAuthMiddleware(
+            _ => { anonNextCalled = true; return Task.CompletedTask; },
+            sp,
+            NullLogger<GrpcServerAuthMiddleware>.Instance,
+            requireAuth: true,
+            useMtls: false,
+            authMode: EInterServiceAuthMode.ServiceMesh,
+            serviceMeshTrustDomain: "cluster.local",
+            trustedProxyIps: ["127.0.0.1", "::1"],
+            allowedIdentities: InterServiceAuthConfigHelper.ResolveIdentityAliases([EInterServiceIdentity.Sso]).ToArray(),
+            protectAllNonAnonymousEndpoints: true);
+
+        var anonCtx = new DefaultHttpContext();
+        anonCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        anonCtx.Request.Method = HttpMethods.Get;
+        anonCtx.Request.Path = "/";
+        anonCtx.SetEndpoint(new Endpoint(
+            _ => Task.CompletedTask,
+            new EndpointMetadataCollection(new AllowAnonymousAttribute()),
+            "HealthRoot"));
+        await anonMiddleware.InvokeAsync(anonCtx);
+        Assert.True(anonNextCalled);
+    }
+
+    [Fact]
+    public async Task MixedGatewayMode_ShouldNeverBypassGrpcEvenOnApiPath()
+    {
+        var sp = new SimpleServiceProvider();
+        bool nextCalled = false;
+        var middleware = new GrpcServerAuthMiddleware(
+            _ => { nextCalled = true; return Task.CompletedTask; },
+            sp,
+            NullLogger<GrpcServerAuthMiddleware>.Instance,
+            requireAuth: true,
+            useMtls: false,
+            authMode: EInterServiceAuthMode.ServiceMesh,
+            serviceMeshTrustDomain: "cluster.local",
+            trustedProxyIps: ["127.0.0.1", "::1"],
+            allowedIdentities: InterServiceAuthConfigHelper.ResolveIdentityAliases([EInterServiceIdentity.AccountService]).ToArray(),
+            protectAllNonAnonymousEndpoints: false);
+
+        var grpcOnApiCtx = new DefaultHttpContext();
+        grpcOnApiCtx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        grpcOnApiCtx.Request.Method = HttpMethods.Post;
+        grpcOnApiCtx.Request.Path = "/api/Account/Login";
+        grpcOnApiCtx.Request.ContentType = "application/grpc";
+
+        await middleware.InvokeAsync(grpcOnApiCtx);
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status401Unauthorized, grpcOnApiCtx.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ServiceMesh_ShouldUseRawRemoteIpToPreventXffSpoofing()
+    {
+        var sp = new SimpleServiceProvider();
+        bool nextCalled = false;
+        var middleware = new GrpcServerAuthMiddleware(
+            _ => { nextCalled = true; return Task.CompletedTask; },
+            sp,
+            NullLogger<GrpcServerAuthMiddleware>.Instance,
+            requireAuth: true,
+            useMtls: false,
+            authMode: EInterServiceAuthMode.ServiceMesh,
+            serviceMeshTrustDomain: "cluster.local",
+            trustedProxyIps: ["127.0.0.1", "::1"],
+            allowedIdentities: InterServiceAuthConfigHelper.ResolveIdentityAliases([EInterServiceIdentity.Sso]).ToArray(),
+            protectAllNonAnonymousEndpoints: true);
+
+        var spoofedCtx = new DefaultHttpContext();
+        spoofedCtx.Connection.RemoteIpAddress = IPAddress.Loopback; // simulated XFF rewrite
+        spoofedCtx.Items[DefaultHeaderConstant.RawRemoteIpContextItemKey] = IPAddress.Parse("203.0.113.50");
+        spoofedCtx.Request.Path = "/AccountService/GetInfo";
+        spoofedCtx.Request.ContentType = "application/grpc";
+        spoofedCtx.Request.Headers[DefaultHeaderConstant.GrpcForwardedClientCert] =
+            "URI=spiffe://cluster.local/ns/npon-v2/sa/sso-controller";
+
+        await middleware.InvokeAsync(spoofedCtx);
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status401Unauthorized, spoofedCtx.Response.StatusCode);
     }
 }

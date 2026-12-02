@@ -1,4 +1,8 @@
 using Common.Applications.ApplicationsExtensions.NpOn.AddGrpcAppExtUse;
+using Common.Applications.ApplicationsExtensions.NpOn.ClickHouseAppExtUse;
+using Common.Applications.ApplicationsExtensions.NpOn.KafkaAppExtUse;
+using Common.Applications.ApplicationsExtensions.NpOn.RedisAppExtUse;
+using Common.Applications.ApplicationsExtensions.NpOn.ZeroMqAppExtUse;
 using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonHttpApplication;
 using Common.Extensions.NpOn.CommonEnums;
@@ -7,27 +11,32 @@ using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HeaderConfig;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
-using NpOn.CommonGrpcCall;
-using NpOn.Protos.Account.V1;
-using NpOn.Protos.General.V1;
-using NpOn.Protos.Tracker.V1;
-using Common.Applications.ApplicationsExtensions.NpOn.ClickHouseAppExtUse;
-using Common.Applications.ApplicationsExtensions.NpOn.RedisAppExtUse;
-using Common.Applications.ApplicationsExtensions.NpOn.ZeroMqAppExtUse;
 using MicroServices.Tracker.Service.NpOn.ITrackerService;
-using MicroServices.Tracker.Service.NpOn.TrackerService.Services;
-using MicroServices.Tracker.StorageAdapter.NpOn.ITrackerStorageAdapter;
-using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter;
 using MicroServices.Tracker.Service.NpOn.Tracker2WayService.Zero2Way.Handlers;
 using MicroServices.Tracker.Service.NpOn.Tracker2WayService.Zero2Way.TriggersAndMessages.Triggers;
 using MicroServices.Tracker.Service.NpOn.TrackerService.RedisBroadcast.BroadcastHandlers;
 using MicroServices.Tracker.Service.NpOn.TrackerService.RedisBroadcast.TriggersAndMessages;
+using MicroServices.Tracker.Service.NpOn.TrackerService.Services;
+using MicroServices.Tracker.StorageAdapter.NpOn.ITrackerStorageAdapter;
+using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter;
+using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter.GeneralProtoClient;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using NpOn.CommonGrpcCall;
+using NpOn.Protos.Account.V1;
+using NpOn.Protos.General.V1;
+using NpOn.Protos.Tracker.V1;
 
 namespace MicroServices.Tracker.Service.NpOn.TrackerService;
 
 public sealed class Program : HttpCommonProgram
 {
     protected override bool UseControllers => false;
+    protected override EInterServiceIdentity[] AllowedInterServiceIdentities =>
+    [
+        EInterServiceIdentity.Sso,
+        EInterServiceIdentity.AccountService,
+        EInterServiceIdentity.TrackerService
+    ];
 
     private Program(string[] args) : base(args)
     {
@@ -73,6 +82,9 @@ public sealed class Program : HttpCommonProgram
         if (EApplicationConfiguration.IsUseClickhouse.GetAppSettingConfig().AsDefaultBool())
             services.AddClickHouse(poolStore: store);
 
+        if (EApplicationConfiguration.IsUseKafka.GetAppSettingConfig().AsDefaultBool())
+            services.AddKafka();
+
         if (EApplicationConfiguration.IsUseRedisCache.GetAppSettingConfig().AsDefaultBool())
         {
             services
@@ -82,16 +94,25 @@ public sealed class Program : HttpCommonProgram
                     typeof(WarningBroadcastHandler)
                 );
         }
-        
+
         // zeroMq
         services
             .AddSingleton<TrackerLog2WayTrigger>()
             .AddZeroMqTwoWay(null, typeof(TrackerLog2WayHandler));
 
+        // 3-partition fire-and-forget log ingestion pipeline
+        services.AddSingleton<ITrackerLogIngestionQueue, TrackerLogPartitionedQueue>();
+        services.AddSingleton<ITrackerLogBatchSink, ClickHouseKafkaTrackerLogSink>();
+        services.AddHostedService<TrackerLogBatchWriterService>();
+
         if (EApplicationConfiguration.IsStartAsync.GetAppSettingConfig().AsDefaultBool())
         {
             services.AddHostedService<HostingApp>();
         }
+
+        // GeneralService query resolution + L1 cache
+        services.TryAddSingleton<ITrackerGeneralCommandCache, TrackerGeneralCommandL1Cache>();
+        services.TryAddTransient<ITrackerGeneralCommandClient, TrackerGeneralProtoCommandClient>();
 
         // Add Service
         services.AddTransient<ITrackerLogService, TrackerLogService>();
@@ -108,13 +129,9 @@ public sealed class Program : HttpCommonProgram
         app.MapGrpcService<TrackerLogProtoGrpcService>();
         app.MapGrpcService<TrackerLogService>();
 
-        app.MapGet("/metrics", () => Results.Text(TrackerLogMetrics.Collect(), "text/plain; version=0.0.4"));
-
-        // // Initialize ClickHouse Schema (static func)
-        // Task.Run(async () => {
-        //     using var scope = app.Services.CreateScope();
-        //     await Database.ClickHouseLogSchema.InitializeAsync(scope.ServiceProvider);
-        // });
+        app.MapGet("/metrics", (ITrackerLogIngestionQueue queue) =>
+                Results.Text(TrackerLogMetrics.Collect(queue), "text/plain; version=0.0.4"))
+            .AllowAnonymous();
 
         return Task.CompletedTask;
     }

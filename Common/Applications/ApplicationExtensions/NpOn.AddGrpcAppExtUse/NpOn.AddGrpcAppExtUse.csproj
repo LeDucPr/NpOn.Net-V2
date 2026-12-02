@@ -17,6 +17,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="..\..\..\Extensions\NpOn.CommonHeaderConfig\NpOn.CommonHeaderConfig.csproj" />
       <ProjectReference Include="..\..\..\Extensions\NpOn.CommonMode\NpOn.CommonMode.csproj" />
     </ItemGroup>
     

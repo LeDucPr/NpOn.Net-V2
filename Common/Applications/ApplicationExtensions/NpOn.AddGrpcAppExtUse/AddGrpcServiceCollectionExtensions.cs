@@ -1,5 +1,6 @@
 using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonMode;
+using Common.Extensions.NpOn.HeaderConfig;
 using Grpc.Core.Interceptors;
 using Grpc.Net.Client.Balancer;
 using ProtoBuf.Grpc.Server;
@@ -10,13 +11,15 @@ public static class AddGrpcServiceCollectionExtensions
 {
     public static IServiceCollection AddGrpcDefaultMode(this IServiceCollection services)
     {
+        int maxMessageSizeBytes = InterServiceAuthConfigHelper.GetGrpcMaxMessageSizeBytes();
+
         // common grpc
         services.AddCodeFirstGrpcReflection();
         services.AddCodeFirstGrpc(config =>
         {
             config.ResponseCompressionLevel = System.IO.Compression.CompressionLevel.NoCompression;
-            config.MaxReceiveMessageSize = int.MaxValue;
-            config.MaxSendMessageSize = int.MaxValue;
+            config.MaxReceiveMessageSize = maxMessageSizeBytes;
+            config.MaxSendMessageSize = maxMessageSizeBytes;
             //config.Interceptors.Add<>();
         });
 
@@ -26,7 +29,11 @@ public static class AddGrpcServiceCollectionExtensions
         int dnsRefreshSeconds = EApplicationConfiguration.DnsRefreshInterval.GetAppSettingConfig().AsDefaultInt();
         services.AddSingleton<ResolverFactory>(
             new DnsResolverFactory(refreshInterval: TimeSpan.FromSeconds(dnsRefreshSeconds)));
-        services.AddGrpc();
+        services.AddGrpc(options =>
+        {
+            options.MaxReceiveMessageSize = maxMessageSizeBytes;
+            options.MaxSendMessageSize = maxMessageSizeBytes;
+        });
         return services;
     }
 

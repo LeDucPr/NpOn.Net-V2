@@ -21,6 +21,11 @@ namespace MicroServices.Migration.Service.NpOn.MigrationService;
 public sealed class Program : HttpCommonProgram
 {
     protected override bool UseControllers => false;
+    protected override EInterServiceIdentity[] AllowedInterServiceIdentities =>
+    [
+        EInterServiceIdentity.Sso,
+        EInterServiceIdentity.MigrationService
+    ];
 
     private Program(string[] args) : base(args)
     {

@@ -23,6 +23,8 @@ public static class KestrelConfigExtensions
         protocols = kestrelLisCfg;
         services.Configure<KestrelServerOptions>(options =>
         {
+            options.Limits.MaxRequestBodySize = InterServiceAuthConfigHelper.GetGrpcMaxMessageSizeBytes();
+            options.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(InterServiceAuthConfigHelper.GetGrpcTimeoutSeconds());
             options.ConfigureEndpointDefaults(listenOptions =>
             {
                 listenOptions.Protocols = (HttpProtocols)kestrelLisCfg;

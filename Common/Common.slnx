@@ -16,6 +16,7 @@
     <Project Path="Applications/ApplicationExtensions/NpOn.RabbitMqAppExtUse/NpOn.RabbitMqAppExtUse.csproj" />
     <Project Path="Applications/ApplicationExtensions/NpOn.RedisAppExtUse/NpOn.RedisAppExtUse.csproj" />
     <Project Path="Applications/ApplicationExtensions/NpOn.TokenValidatorExtUse/NpOn.TokenValidatorExtUse.csproj" />
+    <Project Path="Applications/ApplicationExtensions/NpOn.TrackerLogAppExtUse/NpOn.TrackerLogAppExtUse.csproj" />
     <Project Path="Applications/ApplicationExtensions/NpOn.YugaByteAppExtUse/NpOn.YugaByteAppExtUse.csproj" />
     <Project Path="Applications/ApplicationExtensions/NpOn.ZeroMqAppExtUse/NpOn.ZeroMqAppExtUse.csproj" />
   </Folder>

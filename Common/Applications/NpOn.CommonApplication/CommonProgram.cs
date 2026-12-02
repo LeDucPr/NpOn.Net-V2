@@ -15,6 +15,7 @@ public abstract class CommonProgram
 {
     protected readonly string[] Args;
     protected virtual bool UseControllers => true;
+    protected virtual EInterServiceIdentity[] AllowedInterServiceIdentities => [];
 
     protected CommonProgram(string[] args)
     {
@@ -109,7 +110,7 @@ public abstract class CommonProgram
                 .AsDefaultString();
             var caCertPath = EApplicationConfiguration.InterServiceCACertPath.GetAppSettingConfig()
                 .AsDefaultString("/certs/ca.crt");
-            var allowedIdentities = InterServiceAuthConfigHelper.GetAllowedIdentities();
+            var allowedIdentities = InterServiceAuthConfigHelper.GetAllowedIdentities(AllowedInterServiceIdentities);
             var sanHosts = InterServiceAuthConfigHelper.GetServerSanHosts();
 
             services.AddSingleton<IInterServiceCertificateService>(new InterServiceCertificateService(
@@ -180,8 +181,19 @@ public abstract class CommonProgram
     /// </summary>
     protected virtual void ConfigureBasePipeline(WebApplication app)
     {
-        // [FIX] Phải đặt đầu pipeline để xác định đúng Scheme (HTTP/HTTPS) trước khi Authentication chạy
-        app.UseForwardedHeaders();
+        // Capture true TCP socket peer IP before ForwardedHeaders can rewrite Connection.RemoteIpAddress
+        app.Use(async (ctx, next) =>
+        {
+            if (ctx.Connection.RemoteIpAddress != null)
+                ctx.Items[DefaultHeaderConstant.RawRemoteIpContextItemKey] = ctx.Connection.RemoteIpAddress;
+            await next();
+        });
+
+        // Apply ForwardedHeaders only on public Gateway/BFF nodes behind a trusted reverse proxy
+        if (UseControllers)
+        {
+            app.UseForwardedHeaders();
+        }
 
         app.UseRouting();
 
@@ -207,19 +219,20 @@ public abstract class CommonProgram
         app.UseAuthentication();
         app.UseAuthorization();
 
-        // Inter-service authentication middleware for gRPC
+        // Inter-service authentication middleware for gRPC (and strict all-endpoint protection for microservices)
         if (EApplicationConfiguration.IsUseGrpcStandardMode.GetAppSettingConfig().AsDefaultBool())
         {
             var requireAuth = EApplicationConfiguration.InterServiceRequireAuth.GetAppSettingConfig().AsDefaultBool(true);
             var trustDomain = InterServiceAuthConfigHelper.GetServiceMeshTrustDomain();
             var trustedProxyIps = InterServiceAuthConfigHelper.GetTrustedProxyIps();
-            var allowedIdentities = InterServiceAuthConfigHelper.GetAllowedIdentities();
+            var allowedIdentities = InterServiceAuthConfigHelper.GetAllowedIdentities(AllowedInterServiceIdentities);
             app.UseGrpcServerAuth(
                 requireAuth: requireAuth,
                 authMode: authMode,
                 serviceMeshTrustDomain: trustDomain,
                 trustedProxyIps: trustedProxyIps,
-                allowedIdentities: allowedIdentities);
+                allowedIdentities: allowedIdentities,
+                protectAllNonAnonymousEndpoints: !UseControllers);
         }
 
         if (UseControllers)

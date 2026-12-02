@@ -15,11 +15,20 @@ data:
       alertmanagers:
         - static_configs:
             - targets: ['alertmanager.npon-v2.svc.cluster.local:9093']
+    rule_files:
+      - "/etc/prometheus/rules/*.yml"
     scrape_configs:
       - job_name: 'prometheus'
         scrape_interval: 5s
         static_configs:
           - targets: ['localhost:9090']
+      - job_name: 'tracker-service'
+        metrics_path: /metrics
+        scrape_interval: 15s
+        static_configs:
+          - targets: ['tracker-service.npon-v2.svc.cluster.local:40003']
+            labels:
+              service: 'tracker-service'
       - job_name: 'redpanda'
         static_configs:
           - targets: ['redpanda.npon-v2.svc.cluster.local:9644']
@@ -45,6 +54,7 @@ data:
               - 'sso-controller.npon-v2.svc.cluster.local:9901'
               - 'account-service.npon-v2.svc.cluster.local:9901'
               - 'general-service.npon-v2.svc.cluster.local:9901'
+              - 'tracker-service.npon-v2.svc.cluster.local:9901'
   alertmanager.yml: |
     global:
       smtp_smarthost: 'localhost:25'
@@ -57,6 +67,44 @@ data:
       repeat_interval: 3h
     receivers:
       - name: 'default-receiver'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-prometheus-rules
+  namespace: npon-v2
+data:
+  tracker-alerts.yml: |
+    groups:
+      - name: npon-tracker-log-alerts
+        rules:
+          - alert: HighTrackerErrorRate
+            expr: sum(rate(npon_tracker_logs_ingested_total{severity_bucket="error"}[5m])) > 10
+            for: 2m
+            labels:
+              severity: warning
+              service: tracker-service
+            annotations:
+              summary: "High error log ingestion rate on TrackerService"
+              description: "TrackerService error-partition ingestion rate exceeded 10 logs/sec for 2 minutes (current: {{ $value }})."
+          - alert: TrackerErrorLogsDropped
+            expr: npon_tracker_logs_dropped_total{severity_bucket="error"} > 0
+            for: 0m
+            labels:
+              severity: critical
+              service: tracker-service
+            annotations:
+              summary: "Error partition logs dropped in TrackerService"
+              description: "TrackerService dropped error-partition logs (npon_tracker_logs_dropped_total{severity_bucket=\"error\"}={{ $value }})."
+          - alert: TrackerErrorQueueBacklog
+            expr: npon_tracker_queue_depth{severity_bucket="error"} > 5000
+            for: 1m
+            labels:
+              severity: warning
+              service: tracker-service
+            annotations:
+              summary: "TrackerService error queue backlog exceeded 5000"
+              description: "TrackerService error-partition channel depth is {{ $value }} (> 5000) for over 1 minute."
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -99,6 +147,8 @@ spec:
             - name: config
               mountPath: /etc/prometheus/prometheus.yml
               subPath: prometheus.yml
+            - name: rules
+              mountPath: /etc/prometheus/rules
             - name: data
               mountPath: /prometheus
           readinessProbe:
@@ -118,6 +168,9 @@ spec:
         - name: config
           configMap:
             name: monitoring-prometheus-config
+        - name: rules
+          configMap:
+            name: monitoring-prometheus-rules
         - name: data
           persistentVolumeClaim:
             claimName: prometheus-data
@@ -442,16 +495,595 @@ data:
     apiVersion: 1
     datasources:
       - name: Prometheus
+        uid: prometheus
         type: prometheus
         access: proxy
         url: http://prometheus.npon-v2.svc.cluster.local:9090
         isDefault: true
         editable: true
       - name: Loki
+        uid: loki
         type: loki
         access: proxy
         url: http://loki.npon-v2.svc.cluster.local:3100
         editable: true
+      - name: ClickHouse
+        uid: clickhouse
+        type: grafana-clickhouse-datasource
+        access: proxy
+        jsonData:
+          defaultDatabase: np_on_db
+          port: 9000
+          protocol: native
+          server: clickhouse.npon-v2.svc.cluster.local
+          username: default
+        secureJsonData:
+          password: password
+        editable: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-dashboards-provider
+  namespace: npon-v2
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: 'NpOn Observability'
+        orgId: 1
+        folder: 'NpOn.Net-V2'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards
+          foldersFromFilesStructure: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-tracker-dashboard
+  namespace: npon-v2
+data:
+  npon-tracker-logs-dashboard.json: |
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "-- Grafana --"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "description": "NpOn.Net-V2 TrackerService 3-Partition (Error/Warning/Normal) Async Ingestion, Prometheus Pipeline Metrics, and ClickHouse Partitioned System Log Analytics",
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "id": null,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+          "id": 1,
+          "title": "Pipeline Health & Partition Overview",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
+          "id": 2,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(npon_tracker_logs_ingested_total[5m]))",
+              "legendFormat": "Ingested/s",
+              "refId": "A"
+            }
+          ],
+          "title": "Total Ingestion Rate",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1000 },
+                  { "color": "red", "value": 5000 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
+          "id": 3,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_tracker_queue_depth{severity_bucket=\"error\"})",
+              "legendFormat": "Error Queue Depth",
+              "refId": "A"
+            }
+          ],
+          "title": "Error Partition Queue Depth",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
+          "id": 4,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_tracker_logs_dropped_total{severity_bucket=\"error\"})",
+              "legendFormat": "Error Logs Dropped",
+              "refId": "A"
+            }
+          ],
+          "title": "Error Logs Dropped (Alert > 0)",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+          "id": 5,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(npon_tracker_logs_persisted_total[5m]))",
+              "legendFormat": "Persisted/s",
+              "refId": "A"
+            }
+          ],
+          "title": "Total Persisted Rate",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+          "id": 6,
+          "title": "3-Partition Ingestion, Queue Depth, Drops & Flush Latency",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "unit": "ops"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+          "id": 7,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket) (rate(npon_tracker_logs_ingested_total{severity_bucket=~\"$severity_bucket\"}[1m]))",
+              "legendFormat": "{{severity_bucket}} ingested/s",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket, category) (rate(npon_tracker_logs_ingested_total{severity_bucket=~\"$severity_bucket\"}[1m]))",
+              "legendFormat": "{{severity_bucket}} / {{category}}",
+              "refId": "B"
+            }
+          ],
+          "title": "Error / Warning / Normal Ingestion Rate",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 25,
+                "lineInterpolation": "stepAfter",
+                "lineWidth": 2,
+                "showPoints": "never",
+                "thresholdsStyle": { "mode": "line" }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 5000 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "blue", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+          "id": 8,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_queue_depth{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} queue depth",
+              "refId": "A"
+            }
+          ],
+          "title": "Queue Depth per Severity Partition",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60,
+                "lineWidth": 1,
+                "showPoints": "never"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "yellow", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+          "id": 9,
+          "options": {
+            "legend": { "calcs": ["sum", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket) (increase(npon_tracker_logs_dropped_total{severity_bucket=~\"$severity_bucket\"}[5m]))",
+              "legendFormat": "{{severity_bucket}} dropped (5m)",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_logs_dropped_total{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} cumulative dropped",
+              "refId": "B"
+            }
+          ],
+          "title": "Dropped Logs per Partition",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "ms"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*flushes/s.*" },
+                "properties": [
+                  { "id": "unit", "value": "ops" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+          "id": 10,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_batch_flush_duration_ms{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} batch flush duration (ms)",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "rate(npon_tracker_batch_flush_count_total{severity_bucket=~\"$severity_bucket\"}[5m])",
+              "legendFormat": "{{severity_bucket}} flushes/s",
+              "refId": "B"
+            }
+          ],
+          "title": "Batch Flush Duration (ms) & Flush Throughput",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+          "id": 11,
+          "title": "ClickHouse Partitioned Analytics (mv_system_log_1m_stats & system_log)",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Queries mv_system_log_1m_stats SummingMergeTree materialized view grouped by minute and severity_bucket partition.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 23 },
+          "id": 12,
+          "options": {
+            "legend": { "calcs": ["sum", "mean", "max"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 0,
+              "queryType": "timeseries",
+              "rawSql": "SELECT\n    minute_bucket AS time,\n    concat('severity=', toString(severity_bucket), ' service=', service_name) AS metric,\n    sum(log_count) AS log_count,\n    sum(error_count) AS error_count,\n    sum(warning_count) AS warning_count\nFROM np_on_db.mv_system_log_1m_stats\nWHERE $__timeFilter(minute_bucket)\nGROUP BY time, severity_bucket, service_name\nORDER BY time ASC",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse 1m Stats by Severity Partition (mv_system_log_1m_stats)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Queries system_log partitioned by (toYYYYMM(created_at), severity_bucket) for recent Error (3) and Warning (2) events.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": true
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 23 },
+          "id": 13,
+          "options": {
+            "cellHeight": "sm",
+            "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    created_at,\n    severity_bucket,\n    service_name,\n    action_name,\n    status_code,\n    round(duration_ms, 2) AS duration_ms,\n    trace_id,\n    query_code,\n    error_code,\n    error_message,\n    client_ip\nFROM np_on_db.system_log\nWHERE severity_bucket IN (2, 3)\n  AND $__timeFilter(created_at)\nORDER BY created_at DESC\nLIMIT 100",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse Recent Error & Warning Logs (system_log)",
+          "type": "table"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Inspects physical ClickHouse partition sizes for system_log partitioned by (toYYYYMM(created_at), severity_bucket).",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": false
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 6, "w": 24, "x": 0, "y": 31 },
+          "id": 14,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    partition,\n    sum(rows) AS total_rows,\n    formatReadableSize(sum(bytes_on_disk)) AS compressed_size,\n    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,\n    round(sum(data_uncompressed_bytes) / greatest(sum(bytes_on_disk), 1), 2) AS compression_ratio,\n    count() AS active_parts\nFROM system.parts\nWHERE database = 'np_on_db'\n  AND table = 'system_log'\n  AND active = 1\nGROUP BY partition\nORDER BY partition DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse Physical Partitions & ZSTD Compression Ratio (system_log)",
+          "type": "table"
+        }
+      ],
+      "refresh": "15s",
+      "schemaVersion": 39,
+      "style": "dark",
+      "tags": ["npon", "tracker", "clickhouse", "prometheus", "observability"],
+      "templating": {
+        "list": [
+          {
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "hide": 0,
+            "includeAll": true,
+            "label": "Severity Bucket",
+            "multi": true,
+            "name": "severity_bucket",
+            "options": [
+              { "selected": false, "text": "error", "value": "error" },
+              { "selected": false, "text": "warning", "value": "warning" },
+              { "selected": false, "text": "normal", "value": "normal" }
+            ],
+            "query": "error,warning,normal",
+            "skipUrlSync": false,
+            "type": "custom"
+          }
+        ]
+      },
+      "time": { "from": "now-1h", "to": "now" },
+      "timepicker": {},
+      "timezone": "Asia/Ho_Chi_Minh",
+      "title": "NpOn.Net-V2 Tracker 3-Partition Log Pipeline",
+      "uid": "npon-tracker-logs",
+      "version": 1,
+      "weekStart": ""
+    }
 ---
 apiVersion: v1
 kind: Secret
@@ -503,7 +1135,7 @@ spec:
             - name: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
               value: "scylladb-scylla-datasource"
             - name: GF_INSTALL_PLUGINS
-              value: "grafana-piechart-panel"
+              value: "grafana-piechart-panel,grafana-clickhouse-datasource"
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
             - name: GF_SECURITY_ADMIN_USER
@@ -520,6 +1152,12 @@ spec:
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources/datasources.yaml
               subPath: datasources.yaml
+            - name: dashboards-provider
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+              subPath: dashboards.yaml
+            - name: tracker-dashboard
+              mountPath: /var/lib/grafana/dashboards/npon-tracker-logs-dashboard.json
+              subPath: npon-tracker-logs-dashboard.json
             - name: data
               mountPath: /var/lib/grafana
           resources:
@@ -533,6 +1171,12 @@ spec:
         - name: datasources
           configMap:
             name: monitoring-grafana-datasources
+        - name: dashboards-provider
+          configMap:
+            name: monitoring-grafana-dashboards-provider
+        - name: tracker-dashboard
+          configMap:
+            name: monitoring-grafana-tracker-dashboard
         - name: data
           persistentVolumeClaim:
             claimName: monitoring-grafana-data

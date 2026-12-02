@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
@@ -8,11 +8,20 @@
     </PropertyGroup>
 
     <ItemGroup>
+      <PackageReference Include="Grpc.Net.ClientFactory" />
       <PackageReference Include="NpOn.ClickHouseFactory" />
+      <PackageReference Include="NpOn.CommonDb" />
+      <PackageReference Include="NpOn.CommonEnums" />
+      <PackageReference Include="NpOn.CommonGrpcCall" />
+      <PackageReference Include="NpOn.CommonMode" />
+      <PackageReference Include="NpOn.General.Proto" />
+      <PackageReference Include="NpOn.ICommonDb" />
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\NpOn.ITrackerStorageAdapter\NpOn.ITrackerStorageAdapter.csproj" />
+      <ProjectReference Include="..\..\Contract\NpOn.TrackerServiceReadModel\NpOn.TrackerServiceReadModel.csproj" />
+      <ProjectReference Include="..\..\Definitions\NpOn.TrackerEnum\NpOn.TrackerEnum.csproj" />
     </ItemGroup>
 
 </Project>

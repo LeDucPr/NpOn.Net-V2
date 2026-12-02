@@ -29,6 +29,9 @@ data:
   LoginTokenExpiresTime: "480"
   KeepAlivePingDelaySeconds: "60"
   KeepAlivePingTimeoutSeconds: "30"
+  GrpcMaxMessageSizeBytes: "31457280"
+  GrpcTimeoutSeconds: "60"
+  GrpcMaxConnectionsPerServer: "128"
   DnsResolverFactory: "60"
   WorkerThreadMin: "2500"
 ---

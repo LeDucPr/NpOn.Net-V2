@@ -12,17 +12,11 @@ metadata:
   labels:
     app: general-service
 spec:
-  type: ClusterIP
+  clusterIP: None
   ports:
     - name: envoy-mtls
       port: 15443
       targetPort: 15443
-    - name: grpc-local
-      port: 40000
-      targetPort: 40000
-    - name: envoy-admin
-      port: 9901
-      targetPort: 9901
   selector:
     app: general-service
 ---
@@ -48,9 +42,6 @@ spec:
         - name: general-service
           image: ghcr.io/leducpr/general-service:latest
           imagePullPolicy: Always
-          ports:
-            - containerPort: 40000
-              name: grpc-local
           envFrom:
             - configMapRef:
                 name: npon-common-config
@@ -58,9 +49,9 @@ spec:
                 name: npon-interservice-secret
           env:
             - name: ASPNETCORE_URLS
-              value: "http://+:40000"
+              value: "http://127.0.0.1:40000"
             - name: HostDomain
-              value: "http://0.0.0.0"
+              value: "http://127.0.0.1"
             - name: HostPort
               value: "40000"
             - name: AccountServiceUrl
@@ -77,14 +68,22 @@ spec:
               value: "true"
             - name: InterServiceAuthMode
               value: "ServiceMesh"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,GeneralService,TrackerService"
+            - name: GrpcMaxMessageSizeBytes
+              value: "31457280"
+            - name: GrpcTimeoutSeconds
+              value: "60"
           readinessProbe:
-            tcpSocket:
-              port: 40000
+            httpGet:
+              path: /healthz/app
+              port: 15021
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: 40000
+            httpGet:
+              path: /healthz/app
+              port: 15021
             initialDelaySeconds: 20
             periodSeconds: 15
           resources:
@@ -101,8 +100,8 @@ spec:
           ports:
             - containerPort: 15443
               name: envoy-mtls
-            - containerPort: 9901
-              name: envoy-admin
+            - containerPort: 15021
+              name: healthz
           volumeMounts:
             - name: envoy-config
               mountPath: /etc/envoy/envoy.yaml
@@ -113,14 +112,14 @@ spec:
               readOnly: true
           readinessProbe:
             httpGet:
-              path: /ready
-              port: 9901
+              path: /healthz/ready
+              port: 15021
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /ready
-              port: 9901
+              path: /healthz/ready
+              port: 15021
             initialDelaySeconds: 15
             periodSeconds: 15
           resources:

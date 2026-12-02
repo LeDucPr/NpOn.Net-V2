@@ -29,6 +29,8 @@
         <PackageReference Include="NpOn.CommonMode" />
         <PackageReference Include="NpOn.Account.Proto" />
         <PackageReference Include="NpOn.Sso.Proto" />
+        <PackageReference Include="NpOn.TrackerLogAppExtUse" />
+        <PackageReference Include="NpOn.Tracker.Proto" />
     </ItemGroup>
 
     <ItemGroup>

@@ -22,7 +22,28 @@ public sealed class TrackerLogProtoGrpcService(ITrackerLogService trackerLogServ
             Source = x.Source,
             Message = x.Message,
             TrackerLogTypes = x.TrackerLogTypes.Select(t => (ETrackerLogType)t).ToArray(),
-            Attributes = new Dictionary<string, string>(x.Attributes)
+            Attributes = new Dictionary<string, string>(x.Attributes),
+            TraceId = string.IsNullOrWhiteSpace(x.TraceId) ? null : x.TraceId,
+            CorrelationId = string.IsNullOrWhiteSpace(x.CorrelationId) ? null : x.CorrelationId,
+            ServiceName = string.IsNullOrWhiteSpace(x.ServiceName) ? null : x.ServiceName,
+            ActionName = string.IsNullOrWhiteSpace(x.ActionName) ? null : x.ActionName,
+            Category = (ETrackerLogCategory)x.Category,
+            SeverityBucket = (ETrackerSeverityBucket)x.SeverityBucket,
+            IsSuccess = x.IsSuccess,
+            HasWarning = x.HasWarning,
+            StatusCode = x.StatusCode,
+            DurationMs = x.DurationMs,
+            QueryCode = string.IsNullOrWhiteSpace(x.QueryCode) ? null : x.QueryCode,
+            ErrorCode = string.IsNullOrWhiteSpace(x.ErrorCode) ? null : x.ErrorCode,
+            ErrorMessage = string.IsNullOrWhiteSpace(x.ErrorMessage) ? null : x.ErrorMessage,
+            InputPayload = string.IsNullOrWhiteSpace(x.InputPayload) ? null : x.InputPayload,
+            OutputSummary = string.IsNullOrWhiteSpace(x.OutputSummary) ? null : x.OutputSummary,
+            ClientIp = string.IsNullOrWhiteSpace(x.ClientIp) ? null : x.ClientIp,
+            AccountId = string.IsNullOrWhiteSpace(x.AccountId) ? null : x.AccountId,
+            ProcessUid = string.IsNullOrWhiteSpace(x.ProcessUid) ? null : x.ProcessUid,
+            ProcessUId = Guid.TryParse(x.ProcessUid, out var parsedProcessUid) && parsedProcessUid != Guid.Empty
+                ? parsedProcessUid
+                : null
         }).ToArray();
 
         var result = await trackerLogService.PushLogs(commands);

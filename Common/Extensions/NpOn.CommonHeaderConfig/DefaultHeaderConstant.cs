@@ -13,4 +13,5 @@ public static class DefaultHeaderConstant
     public const string GrpcInterServiceAuthToken = "x-inter-service-token";
     public const string GrpcInterServiceServiceName = "x-service-name";
     public const string GrpcForwardedClientCert = "x-forwarded-client-cert";
+    public const string RawRemoteIpContextItemKey = "__NpOn_RawRemoteIp";
 }

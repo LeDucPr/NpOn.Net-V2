@@ -111,6 +111,10 @@ public enum EApplicationConfiguration
     [Display(Name = "InterServiceAutoGenerateCertificates")] InterServiceAutoGenerateCertificates, // - bool
     [Display(Name = "InterServiceCertificateValidityDays")] InterServiceCertificateValidityDays, // - int
     [Display(Name = "InterServiceCertificateStoragePath")] InterServiceCertificateStoragePath, // - string
+    [Display(Name = "GrpcMaxMessageSizeBytes")] GrpcMaxMessageSizeBytes, // - int (default 30 MB)
+    [Display(Name = "GrpcTimeoutSeconds")] GrpcTimeoutSeconds, // - int (default 60 seconds)
+    [Display(Name = "GrpcMaxConnectionsPerServer")] GrpcMaxConnectionsPerServer, // - int (default 128)
+    [Display(Name = "TrustedForwardedProxies")] TrustedForwardedProxies, // - string (comma-separated IPs/CIDRs)
     #endregion Inter-Service Authentication
     
     
@@ -145,4 +149,9 @@ public enum EApplicationConfiguration
     #endregion Media Upload
 
     [Display(Name = "RefreshTokenExpiredTime")] RefreshTokenExpiredTime, // int -- refresh/cache TTL in minutes
+
+    #region Tracker Pipeline
+    [Display(Name = "IsUseTrackerLogPipeline")] IsUseTrackerLogPipeline, // - boolean
+    [Display(Name = "TrackerLogCapturePayload")] TrackerLogCapturePayload, // - boolean
+    #endregion Tracker Pipeline
 }

@@ -23,9 +23,6 @@ spec:
     - name: envoy-mtls
       port: 15443
       targetPort: 15443
-    - name: envoy-admin
-      port: 9901
-      targetPort: 9901
   selector:
     app: sso-controller
 ---
@@ -74,6 +71,12 @@ spec:
               value: "http://127.0.0.1:15004"
             - name: InterServiceAuthMode
               value: "ServiceMesh"
+            - name: InterServiceAllowedIdentities
+              value: "AccountService,GeneralService"
+            - name: GrpcMaxMessageSizeBytes
+              value: "31457280"
+            - name: GrpcTimeoutSeconds
+              value: "60"
           readinessProbe:
             httpGet:
               path: /
@@ -100,8 +103,8 @@ spec:
           ports:
             - containerPort: 15443
               name: envoy-mtls
-            - containerPort: 9901
-              name: envoy-admin
+            - containerPort: 15021
+              name: healthz
           volumeMounts:
             - name: envoy-config
               mountPath: /etc/envoy/envoy.yaml
@@ -112,14 +115,14 @@ spec:
               readOnly: true
           readinessProbe:
             httpGet:
-              path: /ready
-              port: 9901
+              path: /healthz/ready
+              port: 15021
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /ready
-              port: 9901
+              path: /healthz/ready
+              port: 15021
             initialDelaySeconds: 15
             periodSeconds: 15
           resources:
