@@ -350,8 +350,27 @@ public static partial class NpOnWrapperResultExtensions
                      targetType == typeof(bool) || targetType == typeof(DateTime) || targetType == typeof(short) ||
                      targetType == typeof(double) || targetType == typeof(float) || targetType == typeof(decimal))
             {
+                var convertLabel = il.DefineLabel();
+                var setPropLabel = il.DefineLabel();
+
+                // Hot-path: exact CLR type match -> zero-allocation direct Unbox_Any
+                il.Emit(OpCodes.Ldloc, valueLocal);
+                il.Emit(OpCodes.Isinst, targetType);
+                il.Emit(OpCodes.Brfalse, convertLabel);
+
                 il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
+                il.Emit(OpCodes.Br, setPropLabel);
+
+                // Cross-engine affinity fallback (e.g. Int64->Int32, Int64->bool, String->Guid/DateTime)
+                il.MarkLabel(convertLabel);
+                il.Emit(OpCodes.Ldloc, valueLocal);
+                il.Emit(OpCodes.Ldtoken, targetType);
+                il.Emit(OpCodes.Call, getTypeFromHandleMethod);
+                il.Emit(OpCodes.Call, typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!);
+                il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
+
+                il.MarkLabel(setPropLabel);
             }
             else if (targetType == typeof(string))
             {
@@ -458,8 +477,27 @@ public static partial class NpOnWrapperResultExtensions
                      targetType == typeof(bool) || targetType == typeof(DateTime) || targetType == typeof(short) ||
                      targetType == typeof(double) || targetType == typeof(float) || targetType == typeof(decimal))
             {
+                var convertLabel = il.DefineLabel();
+                var setPropLabel = il.DefineLabel();
+
+                // Hot-path: exact CLR type match -> zero-allocation direct Unbox_Any
+                il.Emit(OpCodes.Ldloc, valueLocal);
+                il.Emit(OpCodes.Isinst, targetType);
+                il.Emit(OpCodes.Brfalse, convertLabel);
+
                 il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
+                il.Emit(OpCodes.Br, setPropLabel);
+
+                // Cross-engine affinity fallback (e.g. Int64->Int32, Int64->bool, String->Guid/DateTime)
+                il.MarkLabel(convertLabel);
+                il.Emit(OpCodes.Ldloc, valueLocal);
+                il.Emit(OpCodes.Ldtoken, targetType);
+                il.Emit(OpCodes.Call, getTypeFromHandleMethod);
+                il.Emit(OpCodes.Call, typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!);
+                il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
+
+                il.MarkLabel(setPropLabel);
             }
             else if (targetType == typeof(string))
             {

@@ -90,4 +90,61 @@ public static class EDbExtension
             _ => EDbPoolStrategy.BoundedFactoryPool,
         };
     }
+
+    public static ETransferCapability GetTransferCapability(this EDb db)
+    {
+        return db switch
+        {
+            EDb.Postgres or EDb.YugaBytePg or EDb.Mssql or EDb.MySql or EDb.Sqlite or EDb.DuckDb
+                => ETransferCapability.ReadTabular
+                   | ETransferCapability.WriteTabular
+                   | ETransferCapability.MergeUpsert
+                   | ETransferCapability.BatchWrite
+                   | ETransferCapability.AutoSchemaDdl,
+            EDb.ClickHouse
+                => ETransferCapability.ReadTabular
+                   | ETransferCapability.WriteTabular
+                   | ETransferCapability.BatchWrite
+                   | ETransferCapability.AutoSchemaDdl,
+            EDb.Cassandra or EDb.ScyllaDb
+                => ETransferCapability.ReadTabular
+                   | ETransferCapability.WriteTabular
+                   | ETransferCapability.MergeUpsert
+                   | ETransferCapability.BatchWrite
+                   | ETransferCapability.AutoSchemaDdl,
+            EDb.MongoDb or EDb.ElasticSearch or EDb.Redis or EDb.Neo4J
+                => ETransferCapability.ReadTabular
+                   | ETransferCapability.WriteTabular
+                   | ETransferCapability.MergeUpsert
+                   | ETransferCapability.BatchWrite
+                   | ETransferCapability.DocumentFlatten,
+            EDb.MinIo
+                => ETransferCapability.ReadTabular
+                   | ETransferCapability.WriteTabular
+                   | ETransferCapability.BatchWrite
+                   | ETransferCapability.DocumentFlatten,
+            EDb.Mqtt or EDb.Nats
+                => ETransferCapability.StreamOnly,
+            EDb.ZeroMqRunAsDbFlow or EDb.Unknown
+                => ETransferCapability.None,
+            _ => ETransferCapability.None,
+        };
+    }
+
+    public static EDbTransferCompatibility CheckTransferCompatibility(this EDb source, EDb target)
+    {
+        ETransferCapability sourceCapability = source.GetTransferCapability();
+        if (!sourceCapability.HasFlag(ETransferCapability.ReadTabular))
+            return EDbTransferCompatibility.UnsupportedSource;
+
+        ETransferCapability targetCapability = target.GetTransferCapability();
+        if (!targetCapability.HasFlag(ETransferCapability.WriteTabular))
+            return EDbTransferCompatibility.UnsupportedTarget;
+
+        if (sourceCapability.HasFlag(ETransferCapability.DocumentFlatten)
+            || targetCapability.HasFlag(ETransferCapability.DocumentFlatten))
+            return EDbTransferCompatibility.ConditionalWithFlatten;
+
+        return EDbTransferCompatibility.Supported;
+    }
 }
