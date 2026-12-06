@@ -36,25 +36,33 @@ internal class Program
             }
         }
 
+        var connBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connStr);
+        int maxPoolSize = Math.Clamp(connBuilder.MaxPoolSize, 1, 300);
+
         Console.WriteLine("================================================================================");
         Console.WriteLine($"  NPON.NET-V2 REAL DATABASE BENCHMARK: UNIFIED UDAL vs DAPPER vs EF CORE ({totalRuns} RUNS)");
         Console.WriteLine("================================================================================");
-        Console.WriteLine($"Connection: {connStr.Split(';')[0]};{connStr.Split(';')[1]};Database=account;MaxPool=300");
+        Console.WriteLine($"Connection: {connStr.Split(';')[0]};{connStr.Split(';')[1]};Database={connBuilder.Database};MaxPool={maxPoolSize}");
         Console.WriteLine($"Continuous Trials per Level: {totalRuns} runs");
 
         var poolStore = new ObjectPoolStore();
-        poolStore.PreAllocate(() => new PostgresResultSetWrapper(), 300);
+        poolStore.PreAllocate(() => new PostgresResultSetWrapper(), maxPoolSize);
+
+        var udalConnBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connStr)
+        {
+            ApplicationName = "OmsDapper_UDAL"
+        };
 
         var udalWrapper = new PostgresFactoryWrapper(
-            connStr,
+            udalConnBuilder.ConnectionString,
             poolStore,
-            connectionNumber: 300,
+            connectionNumber: maxPoolSize,
             isUseCaching: true);
 
         var runner = new BenchmarkRunner(connStr, udalWrapper);
 
         // 1. Warmup
-        await runner.WarmupAsync(100);
+        await runner.WarmupAsync(Math.Min(100, maxPoolSize));
 
         var dapperAggregated = new List<AggregatedBenchmarkMetrics>();
         var efCoreAggregated = new List<AggregatedBenchmarkMetrics>();

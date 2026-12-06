@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Attributes;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Services;
 using Common.Extensions.NpOn.CommonGrpcContract;
@@ -9,9 +7,9 @@ using Controllers.NpOn.SSO.Requests;
 using Controllers.NpOn.SSO.OutputModels;
 using Controllers.NpOn.SSO.Validators;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
-using MicroServices.Account.Definitions.NpOn.ShareAccountConstant;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Controllers.NpOn.SSO.InterfaceGrpcControllers;
 using NpOn.Protos.Account.V1;
 
@@ -26,8 +24,8 @@ public class AccountController(
 {
     private readonly ContextService _contextService = contextService;
 
-    [Obsolete("Obsolete")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth-strict")]
     [HttpPost]
     public async Task<CommonApiResponse<object>> Signup([FromBody] AccountSignupRequest request)
     {
@@ -47,7 +45,7 @@ public class AccountController(
                 Email = request.Email.AsEmptyString(),
                 PhoneNumber = request.PhoneNumber.AsEmptyString(),
                 UserName = request.UserName.AsEmptyString(),
-                Password = CreateHashPassword(request.Password).AsEmptyString(),
+                Password = PasswordSecurityMode.HashPassword(request.Password).AsEmptyString(),
                 LoginType = (int)ELoginType.Default,
                 FullName = request.FullName.AsEmptyString(),
             };
@@ -105,7 +103,6 @@ public class AccountController(
     [PermissionController(EPermission.Administrator)]
     [PermissionRequired]
     [HttpPost]
-    [Obsolete("Obsolete")]
     public async Task<CommonApiResponse<object>> ChangePassword([FromBody] ChangeAccountPasswordRequest request)
     {
         return await ProcessRequest<object>(async (response) =>
@@ -119,12 +116,12 @@ public class AccountController(
 
             string? newPassword = request.NewPassword;
             if (string.IsNullOrEmpty(newPassword))
-                newPassword = GeneratePassword();
+                newPassword = PasswordSecurityMode.GenerateSecurePassword();
             var signupResponse = await authenticationProtoClient.ChangeAccountPasswordAsync(
                 new AccountChangePasswordCommand
                 {
                     AccountId = request.AccountId.ToString(),
-                    NewPassword = CreateHashPassword(newPassword).AsEmptyString(),
+                    NewPassword = PasswordSecurityMode.HashPassword(newPassword).AsEmptyString(),
                 });
 
             if (!signupResponse.Status || !signupResponse.Data)
@@ -133,14 +130,14 @@ public class AccountController(
                 return;
             }
 
-            response.Data = request.NewPassword;
+            response.Data = "Change Account Password successful";
             response.SetSuccess();
         });
     }
 
 
-    [Obsolete("Obsolete")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth-strict")]
     [HttpPost]
     public async Task<CommonApiResponse<AccountLoginResponseWrapper>> Login([FromBody] AccountLoginRequest request)
     {
@@ -158,7 +155,7 @@ public class AccountController(
             var protoQuery = new AccountLoginQuery
             {
                 ClientId = _contextService.ClientId,
-                Password = CreateHashPassword(request.Password),
+                Password = request.Password.AsEmptyString(),
                 AuthType = (int)request.AuthType,
                 IsEnableMultiDevice = isUseMultiDevice
             };
@@ -354,55 +351,5 @@ public class AccountController(
         });
     }
 
-
-    #region private func
-
-    [Obsolete("Obsolete")]
-    private string CreateHashPassword(string password, bool isAddMd5 = true)
-    {
-        if (string.IsNullOrWhiteSpace(password))
-            return string.Empty;
-        if (isAddMd5)
-            password = CreateMd5(password).ToLower();
-        byte[] salt = Encoding.UTF8.GetBytes(ContextServiceCode.DefaultSaltPassword);
-        var pbkdf2 = new Rfc2898DeriveBytes(password, salt, 369);
-        byte[] hash = pbkdf2.GetBytes(20); // 160 bit
-        return Convert.ToBase64String(hash);
-    }
-
-    private static string GeneratePassword(int length = 20)
-    {
-        const string lowerChars = "abcdefghijklmnopqrstuvwxyz";
-        const string upperChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        const string digits = "0123456789";
-        const string specialChars = "!@#$%^&*()-_=+[]{};:,.<>?";
-        string allChars = lowerChars + upperChars + digits + specialChars;
-        int minChars = 8;
-        if (length < minChars)
-            throw new ArgumentException($"Password length must be at least {minChars} to include all character types.");
-
-        var random = new Random();
-        var sb = new StringBuilder();
-
-        sb.Append(lowerChars[random.Next(lowerChars.Length)]);
-        sb.Append(upperChars[random.Next(upperChars.Length)]);
-        sb.Append(digits[random.Next(digits.Length)]);
-        sb.Append(specialChars[random.Next(specialChars.Length)]);
-
-        for (int i = sb.Length; i < length; i++) // random
-            sb.Append(allChars[random.Next(allChars.Length)]);
-        return new string(sb.ToString().OrderBy(_ => random.Next()).ToArray());
-    }
-
-    // for old system account
-    private static string CreateMd5(string input)
-    {
-        using MD5 md5 = MD5.Create();
-        byte[] inputBytes = Encoding.ASCII.GetBytes(input);
-        byte[] hashBytes = md5.ComputeHash(inputBytes);
-        return Convert.ToHexString(hashBytes);
-    }
-
-    #endregion private func
 
 }

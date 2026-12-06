@@ -46,8 +46,8 @@ public class BenchmarkDbContext : DbContext
             entity.Property(e => e.Status).HasColumnName("status");
             entity.Property(e => e.CreatedAt).HasColumnName("created_at");
             entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");
-            entity.Property(e => e.ProcessUId).HasColumnName("process_uid");
-            entity.Property(e => e.TotalRow).HasColumnName("total_row");
+            entity.Ignore(e => e.ProcessUId);
+            entity.Ignore(e => e.TotalRow);
             entity.Ignore(e => e.Permissions);
             entity.Ignore(e => e.FieldMap);
         });

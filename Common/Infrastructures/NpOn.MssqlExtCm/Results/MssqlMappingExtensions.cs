@@ -17,7 +17,14 @@ public static class MssqlMappingExtensions
         IReadOnlyDictionary<string, NpOnColumnSchemaInfo> schemaMap,
         IReadOnlyDictionary<string, int> nameToIndexMap)
     {
-        var cacheKey = string.Join(";", schemaMap.Values.Select(s => $"{s.ColumnName}:{s.DataType.FullName}:{s.IsPrimaryKey}"));
+        var parts = new string[schemaMap.Count];
+        int idx = 0;
+        foreach (var s in schemaMap.Values)
+        {
+            var colIdx = nameToIndexMap.TryGetValue(s.ColumnName, out var ci) ? ci : idx;
+            parts[idx++] = $"{s.ColumnName}:{s.DataType.FullName}:{s.ProviderDataTypeName}:{s.IsPrimaryKey}:{colIdx}";
+        }
+        var cacheKey = string.Join(";", parts);
         return RowMapperCache.GetOrAdd(cacheKey, _ => CreateRowMapper(schemaMap, nameToIndexMap));
     }
 
@@ -26,13 +33,16 @@ public static class MssqlMappingExtensions
         IReadOnlyDictionary<string, NpOnColumnSchemaInfo> schemaMap,
         IReadOnlyDictionary<string, int> nameToIndexMap)
     {
-        var cacheKey = $"{columnName};{string.Join(";", schemaMap.Values.Select(s => $"{s.ColumnName}:{s.DataType.FullName}"))}";
+        var schemaInfo = schemaMap[columnName];
+        var columnIndex = nameToIndexMap[columnName];
+        var cacheKey = $"{columnName}:{schemaInfo.DataType.FullName}:{schemaInfo.ProviderDataTypeName}:{schemaInfo.IsPrimaryKey}:{columnIndex}";
         return ColumnMapperCache.GetOrAdd(cacheKey, _ => CreateColumnMapper(columnName, schemaMap, nameToIndexMap));
     }
 
     public static Func<DbDataReader, object[]> GetOrCreateArrayRowMapper(DbDataReader reader, MethodInfo? normalizerMethod = null)
     {
-        var cacheKey = $"{reader.FieldCount};{string.Join(";", Enumerable.Range(0, reader.FieldCount).Select(i => $"{reader.GetName(i)}:{reader.GetFieldType(i).FullName}"))}";
+        var normKey = normalizerMethod != null ? $"{normalizerMethod.DeclaringType?.FullName}.{normalizerMethod.Name}" : "none";
+        var cacheKey = $"{reader.FieldCount};{normKey};{string.Join(";", Enumerable.Range(0, reader.FieldCount).Select(i => $"{reader.GetName(i)}:{reader.GetFieldType(i).FullName}"))}";
         return ArrayRowMapperCache.GetOrAdd(cacheKey, _ => CreateArrayRowMapper(reader, normalizerMethod));
     }
 
@@ -54,7 +64,7 @@ public static class MssqlMappingExtensions
 
         var dictCtor = typeof(Dictionary<string, INpOnCell>).GetConstructor([typeof(int)]);
         var dictAdd = typeof(Dictionary<string, INpOnCell>).GetMethod(nameof(Dictionary<,>.Add));
-        var createCell = typeof(MssqlCellDynamicFactory).GetMethod(nameof(MssqlCellDynamicFactory.Create));
+        var fallbackCreateCell = typeof(MssqlCellDynamicFactory).GetMethod(nameof(MssqlCellDynamicFactory.Create));
         var getTypeFromHandle = typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle), [typeof(RuntimeTypeHandle)]);
 
         il.Emit(OpCodes.Ldc_I4, schemaMap.Count);
@@ -65,15 +75,37 @@ public static class MssqlMappingExtensions
         {
             var columnIndex = nameToIndexMap[schemaInfo.ColumnName];
 
-            il.Emit(OpCodes.Ldtoken, schemaInfo.DataType);
-            if (getTypeFromHandle != null) il.Emit(OpCodes.Call, getTypeFromHandle);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldc_I4, columnIndex);
-            il.Emit(OpCodes.Ldelem_Ref);
-            il.Emit(OpCodes.Ldstr, schemaInfo.ProviderDataTypeName);
-            il.Emit(schemaInfo.IsPrimaryKey ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-            if (createCell != null) il.Emit(OpCodes.Call, createCell);
-            il.Emit(OpCodes.Stloc, cell);
+            var genericCellType = typeof(MssqlCell<>).MakeGenericType(schemaInfo.DataType);
+            var directFromMssql = genericCellType.GetMethod(
+                nameof(MssqlCell<object>.FromMssql),
+                BindingFlags.Public | BindingFlags.Static,
+                null,
+                [typeof(object), typeof(string), typeof(bool)],
+                null
+            );
+
+            if (directFromMssql != null)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldc_I4, columnIndex);
+                il.Emit(OpCodes.Ldelem_Ref);
+                il.Emit(OpCodes.Ldstr, schemaInfo.ProviderDataTypeName);
+                il.Emit(schemaInfo.IsPrimaryKey ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Call, directFromMssql);
+                il.Emit(OpCodes.Stloc, cell);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldtoken, schemaInfo.DataType);
+                if (getTypeFromHandle != null) il.Emit(OpCodes.Call, getTypeFromHandle);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldc_I4, columnIndex);
+                il.Emit(OpCodes.Ldelem_Ref);
+                il.Emit(OpCodes.Ldstr, schemaInfo.ProviderDataTypeName);
+                il.Emit(schemaInfo.IsPrimaryKey ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                if (fallbackCreateCell != null) il.Emit(OpCodes.Call, fallbackCreateCell);
+                il.Emit(OpCodes.Stloc, cell);
+            }
 
             il.Emit(OpCodes.Ldloc, dictionary);
             il.Emit(OpCodes.Ldstr, schemaInfo.ColumnName);
@@ -114,8 +146,17 @@ public static class MssqlMappingExtensions
         var listIndexerGetter = typeof(List<object[]>).GetMethod("get_Item");
         var dictCtor = typeof(Dictionary<int, INpOnCell>).GetConstructor([typeof(int)]);
         var dictAdd = typeof(Dictionary<int, INpOnCell>).GetMethod(nameof(Dictionary<int, INpOnCell>.Add));
-        var createCell = typeof(MssqlCellDynamicFactory).GetMethod(nameof(MssqlCellDynamicFactory.Create));
+        var fallbackCreateCell = typeof(MssqlCellDynamicFactory).GetMethod(nameof(MssqlCellDynamicFactory.Create));
         var getTypeFromHandle = typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle), [typeof(RuntimeTypeHandle)]);
+
+        var genericCellType = typeof(MssqlCell<>).MakeGenericType(schemaInfo.DataType);
+        var directFromMssql = genericCellType.GetMethod(
+            nameof(MssqlCell<object>.FromMssql),
+            BindingFlags.Public | BindingFlags.Static,
+            null,
+            [typeof(object), typeof(string), typeof(bool)],
+            null
+        );
 
         il.Emit(OpCodes.Ldarg_0);
         if (listCountGetter != null) il.Emit(OpCodes.Callvirt, listCountGetter);
@@ -133,17 +174,32 @@ public static class MssqlMappingExtensions
 
         il.MarkLabel(loopStart);
 
-        il.Emit(OpCodes.Ldtoken, schemaInfo.DataType);
-        if (getTypeFromHandle != null) il.Emit(OpCodes.Call, getTypeFromHandle);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, i);
-        if (listIndexerGetter != null) il.Emit(OpCodes.Callvirt, listIndexerGetter);
-        il.Emit(OpCodes.Ldc_I4, columnIndex);
-        il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Ldstr, schemaInfo.ProviderDataTypeName);
-        il.Emit(schemaInfo.IsPrimaryKey ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-        if (createCell != null) il.Emit(OpCodes.Call, createCell);
-        il.Emit(OpCodes.Stloc, cell);
+        if (directFromMssql != null)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, i);
+            if (listIndexerGetter != null) il.Emit(OpCodes.Callvirt, listIndexerGetter);
+            il.Emit(OpCodes.Ldc_I4, columnIndex);
+            il.Emit(OpCodes.Ldelem_Ref);
+            il.Emit(OpCodes.Ldstr, schemaInfo.ProviderDataTypeName);
+            il.Emit(schemaInfo.IsPrimaryKey ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Call, directFromMssql);
+            il.Emit(OpCodes.Stloc, cell);
+        }
+        else
+        {
+            il.Emit(OpCodes.Ldtoken, schemaInfo.DataType);
+            if (getTypeFromHandle != null) il.Emit(OpCodes.Call, getTypeFromHandle);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, i);
+            if (listIndexerGetter != null) il.Emit(OpCodes.Callvirt, listIndexerGetter);
+            il.Emit(OpCodes.Ldc_I4, columnIndex);
+            il.Emit(OpCodes.Ldelem_Ref);
+            il.Emit(OpCodes.Ldstr, schemaInfo.ProviderDataTypeName);
+            il.Emit(schemaInfo.IsPrimaryKey ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            if (fallbackCreateCell != null) il.Emit(OpCodes.Call, fallbackCreateCell);
+            il.Emit(OpCodes.Stloc, cell);
+        }
 
         il.Emit(OpCodes.Ldloc, dictionary);
         il.Emit(OpCodes.Ldloc, i);

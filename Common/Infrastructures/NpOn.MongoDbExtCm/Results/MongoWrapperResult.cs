@@ -43,36 +43,30 @@ public class MongoRowWrapper : NpOnWrapperResult<BsonDocument, IReadOnlyDictiona
         {
             Parent.TryGetValue(schemaInfo.ColumnName, out var bsonValue);
 
-            if (bsonValue == null)
+            if (bsonValue == null || bsonValue.IsBsonNull || bsonValue.IsBsonUndefined)
             {
-                var nullCellType = typeof(NpOnCell<>).MakeGenericType(schemaInfo.DotNetType);
+                var nullableDotNetType = schemaInfo.DotNetType.IsValueType
+                    ? typeof(Nullable<>).MakeGenericType(schemaInfo.DotNetType)
+                    : schemaInfo.DotNetType;
+                var nullCellType = typeof(NpOnCell<>).MakeGenericType(nullableDotNetType);
                 var nullCell = (INpOnCell)Activator.CreateInstance(nullCellType,
-                    new object?[] { null, schemaInfo.DotNetType.ToDbType(), schemaInfo.BsonTypeName })!;
+                    new object?[] { null, schemaInfo.DotNetType.ToDbType(), schemaInfo.BsonTypeName, false })!;
                 dictionary.Add(schemaInfo.ColumnName, nullCell);
                 continue;
             }
 
-            object? cellValue;
-            if (bsonValue.IsBsonDocument)
-            {
-                cellValue = new MongoResultSetWrapper([bsonValue.AsBsonDocument]);
-            }
-            else if (bsonValue.IsBsonArray)
-            {
-                var documentsInArray = bsonValue.AsBsonArray
-                    .Where(v => v.IsBsonDocument)
-                    .Select(v => v.AsBsonDocument)
-                    .ToList();
-                cellValue = new MongoResultSetWrapper(documentsInArray);
-            }
-            else
-            {
-                cellValue = BsonTypeMapper.MapToDotNetValue(bsonValue);
-            }
+            var cellValue = MongoDbUtils.ConvertBsonValue(bsonValue);
+            var actualDotNetType = cellValue == null
+                ? (schemaInfo.DotNetType.IsValueType
+                    ? typeof(Nullable<>).MakeGenericType(schemaInfo.DotNetType)
+                    : schemaInfo.DotNetType)
+                : (schemaInfo.DotNetType.IsAssignableFrom(cellValue.GetType())
+                    ? schemaInfo.DotNetType
+                    : cellValue.GetType());
 
-            var genericCellType = typeof(NpOnCell<>).MakeGenericType(schemaInfo.DotNetType);
+            var genericCellType = typeof(NpOnCell<>).MakeGenericType(actualDotNetType);
             var cell = (INpOnCell)Activator.CreateInstance(genericCellType,
-                new[] { cellValue, schemaInfo.DotNetType.ToDbType(), schemaInfo.BsonTypeName })!;
+                new object?[] { cellValue, actualDotNetType.ToDbType(), MongoDbUtils.GetBsonTypeName(bsonValue.BsonType), false })!;
             dictionary.Add(schemaInfo.ColumnName, cell);
         }
 
@@ -200,7 +194,7 @@ public class MongoColumnCollection : IReadOnlyDictionary<string, MongoColumnWrap
 
     public IReadOnlyDictionary<int, INpOnColumnWrapper?> GetColumnWrapperByIndexes(int[] indexes)
     {
-        indexes = indexes.OrderByDescending(x => x).Where(x => x < Count).Distinct().ToArray();
+        indexes = indexes.OrderByDescending(x => x).Where(x => x >= 0 && x < Count).Distinct().ToArray();
         Dictionary<int, INpOnColumnWrapper?> result = new();
         foreach (var index in indexes)
             result.Add(index, _columnWrappers[index]);
@@ -234,17 +228,30 @@ public class MongoResultSetWrapper : NpOnWrapperResult, INpOnTableWrapper
         if (documents == null)
         {
             SetFail(EDbError.MongoDbBsonDocumentNull);
+            _allRows = new List<BsonDocument>();
+            _schemaMap = new Dictionary<string, MongoColumnInfo>();
+            Rows = new Dictionary<int, MongoRowWrapper>();
+            Columns = new MongoColumnCollection(_allRows, _schemaMap);
             return;
         }
 
-        _allRows = new List<BsonDocument>();
+        _allRows = documents;
 
         var schemaMap = new Dictionary<string, MongoColumnInfo>();
         var allKeys = _allRows.SelectMany(doc => doc.Names).Distinct();
 
         foreach (var key in allKeys)
         {
-            var sampleValue = _allRows.FirstOrDefault(doc => doc.Contains(key))?[key];
+            BsonValue? sampleValue = null;
+            foreach (var doc in _allRows)
+            {
+                if (doc.TryGetValue(key, out var val) && val != null && !val.IsBsonNull && !val.IsBsonUndefined)
+                {
+                    sampleValue = val;
+                    break;
+                }
+            }
+
             var bsonType = sampleValue?.BsonType ?? BsonType.Null;
 
             var schemaInfo = new MongoColumnInfo(
@@ -266,6 +273,7 @@ public class MongoResultSetWrapper : NpOnWrapperResult, INpOnTableWrapper
             );
 
         Columns = new MongoColumnCollection(_allRows, _schemaMap);
+        SetSuccess();
     }
 
     public IReadOnlyDictionary<int, INpOnRowWrapper?> RowWrappers

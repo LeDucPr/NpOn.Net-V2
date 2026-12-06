@@ -1,3 +1,4 @@
+using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
 
@@ -10,6 +11,10 @@ public interface INpOnDbDriver
     public bool IsValidSession { get; }
     public INpOnConnectOption Option { get; }
     bool IsBusy { get; set; }
+    DateTime CreatedUtc => DateTime.UtcNow;
+    DateTime LastUsedUtc => DateTime.UtcNow;
+    void TouchLastUsed() { }
+    EDbPoolStrategy? PreferredPoolStrategy => null;
     void ResetSessionTimeout();
     Task ConnectAsync(CancellationToken cancellationToken);
     Task DisconnectAsync();

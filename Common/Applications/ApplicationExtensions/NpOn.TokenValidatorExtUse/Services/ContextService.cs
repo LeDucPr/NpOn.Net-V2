@@ -141,6 +141,13 @@ public class ContextService(
         var mySecret =
             Encoding.UTF8.GetBytes(EApplicationConfiguration.JwtTokensKey.GetAppSettingConfig().AsDefaultString());
         var mySecurityKey = new SymmetricSecurityKey(mySecret);
+        string[] validIssuers = EApplicationConfiguration.ValidIssuers.GetAppSettingConfig()
+            ?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+        string[] validAudiences = EApplicationConfiguration.ValidAudiences.GetAppSettingConfig()
+            ?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+        bool isUseValidIssuers = validIssuers.Length > 0;
+        bool isUseValidAudiences = validAudiences.Length > 0;
+
         var tokenHandler = new JwtSecurityTokenHandler();
         try
         {
@@ -148,10 +155,12 @@ public class ContextService(
             {
                 ValidateIssuerSigningKey = true,
                 IssuerSigningKey = mySecurityKey,
-                ValidateIssuer = false,
-                ValidateAudience = false,
+                ValidateIssuer = isUseValidIssuers,
+                ValidateAudience = isUseValidAudiences,
+                ValidIssuers = isUseValidIssuers ? validIssuers : null,
+                ValidAudiences = isUseValidAudiences ? validAudiences : null,
                 ValidateLifetime = true,
-                ClockSkew = TimeSpan.FromSeconds(30),
+                ClockSkew = TimeSpan.FromSeconds(5),
             }, out SecurityToken validatedToken);
         }
         catch (Exception exception)

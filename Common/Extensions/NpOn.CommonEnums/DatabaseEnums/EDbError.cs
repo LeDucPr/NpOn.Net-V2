@@ -101,5 +101,29 @@ public enum EDbError
     [Display(Name = "Neo4J Cypher Execute Error")]
     Neo4JCypherExecute,
 
+    [Display(Name = "MinIo Object (Result is null)")]
+    MinIoObjectNull,
+
+    [Display(Name = "MinIo Execute Error")]
+    MinIoExecute,
+
+    [Display(Name = "Sqlite DataTable (Result is null)")]
+    SqliteDataTableNull,
+
+    [Display(Name = "DuckDb DataTable (Result is null)")]
+    DuckDbDataTableNull,
+
+    [Display(Name = "Mqtt Message (Result is null)")]
+    MqttMessageNull,
+
+    [Display(Name = "Mqtt Execute Error")]
+    MqttExecute,
+
+    [Display(Name = "Nats Message (Result is null)")]
+    NatsMessageNull,
+
+    [Display(Name = "Nats Execute Error")]
+    NatsExecute,
+
     #endregion Result
 }

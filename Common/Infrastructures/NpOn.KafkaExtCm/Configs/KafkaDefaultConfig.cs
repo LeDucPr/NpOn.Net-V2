@@ -39,12 +39,9 @@ public static class KafkaDefaultConfig
         object value)
         where TEnum : struct, Enum
     {
-        if (dictionary.ContainsKey(key))
-        {
-            dictionary[key] = (dictionary[key].Key, value.ToString()!);
-            return;
-        }
-
-        dictionary.Add(key, (dictionary[key].Key, value.ToString()!));
+        string configKey = dictionary.TryGetValue(key, out var existing)
+            ? existing.Key
+            : key.GetDisplayName();
+        dictionary[key] = (configKey, value?.ToString() ?? string.Empty);
     }
 }

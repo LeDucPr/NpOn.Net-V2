@@ -253,3 +253,16 @@ Toàn bộ các kiểu dữ liệu CQL phải được kiểm thử đọc/ghi v
 
 
 
+
+---
+
+## 12. Quota Guard: Cấm Tiến Trình Agent Tự Chạy & Bắt Buộc Dọn Sạch Cuối Phiên
+
+> [!IMPORTANT]
+> Áp dụng sau sự cố đốt sạch quota ngày 2026-12-03 (Swarm 6 agent không được kill sau khi xong việc).
+> Chi tiết: skill toàn cục `agent-quota-guard` (`~/.gemini/config/skills/agent-quota-guard/SKILL.md`).
+
+- **Cấm tự chạy khi khởi động / sau server restart:** không revive hay đánh thức swarm worker, subagent, background task, schedule.
+- **Cấm tự dựng** swarm, subagent, workflow, schedule/cron, automation, `IsDaemon: true` nếu người dùng không yêu cầu rõ trong **chính tin nhắn hiện tại**.
+- **Bắt buộc dọn sạch trước câu trả lời cuối** của mỗi lượt đã tạo tiến trình nền: kill toàn bộ swarm worker (kể cả `monitor`), `manage_subagents kill_all`, kill mọi `manage_task` còn chạy, xác minh danh sách rỗng.
+- Không tự nâng model worker lên High/Opus; đọc file theo khoảng dòng và lọc log build/test bằng `grep`/`tail` để tiết kiệm token.

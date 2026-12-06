@@ -24,6 +24,7 @@ public class RedisDriver : NpOnDbDriver
     public override string Version { get; set; } = "Unknown";
 
     public override bool IsValidSession => _connection is { IsConnected: true };
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
 
     public override object? GetConnection() => _connection;
 

@@ -1,17 +1,51 @@
-﻿using System.ComponentModel;
+﻿using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Data;
-using Common.Extensions.NpOn.CommonMode;
-using MySqlConnector;
+using System.Globalization;
+using System.Text.Json;
+using Common.Extensions.NpOn.ICommonDb.DbResults.Extensions;
 using MySqlConnector;
 
 namespace Common.Infrastructures.NpOn.MySqlExtCm.Results;
 
 public static class MySqlUtils
 {
+    private static readonly ConcurrentDictionary<Type, MySqlDbType> TypeToMySqlDbTypeCache = new();
+    private static readonly ConcurrentDictionary<MySqlDbType, DbType> MySqlDbTypeToDbTypeCache = new();
+
+    private static readonly JsonSerializerOptions DefaultJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    static MySqlUtils()
+    {
+        TypeToMySqlDbTypeCache[typeof(int)] = MySqlDbType.Int32;
+        TypeToMySqlDbTypeCache[typeof(long)] = MySqlDbType.Int64;
+        TypeToMySqlDbTypeCache[typeof(short)] = MySqlDbType.Int16;
+        TypeToMySqlDbTypeCache[typeof(sbyte)] = MySqlDbType.Byte;
+        TypeToMySqlDbTypeCache[typeof(byte)] = MySqlDbType.UByte;
+        TypeToMySqlDbTypeCache[typeof(ushort)] = MySqlDbType.UInt16;
+        TypeToMySqlDbTypeCache[typeof(uint)] = MySqlDbType.UInt32;
+        TypeToMySqlDbTypeCache[typeof(ulong)] = MySqlDbType.UInt64;
+        TypeToMySqlDbTypeCache[typeof(bool)] = MySqlDbType.Bool;
+        TypeToMySqlDbTypeCache[typeof(float)] = MySqlDbType.Float;
+        TypeToMySqlDbTypeCache[typeof(double)] = MySqlDbType.Double;
+        TypeToMySqlDbTypeCache[typeof(decimal)] = MySqlDbType.Decimal;
+        TypeToMySqlDbTypeCache[typeof(string)] = MySqlDbType.VarChar;
+        TypeToMySqlDbTypeCache[typeof(char)] = MySqlDbType.VarChar;
+        TypeToMySqlDbTypeCache[typeof(Guid)] = MySqlDbType.Guid;
+        TypeToMySqlDbTypeCache[typeof(byte[])] = MySqlDbType.Blob;
+        TypeToMySqlDbTypeCache[typeof(DateTime)] = MySqlDbType.Timestamp;
+        TypeToMySqlDbTypeCache[typeof(DateTimeOffset)] = MySqlDbType.DateTime;
+        TypeToMySqlDbTypeCache[typeof(DateOnly)] = MySqlDbType.Date;
+        TypeToMySqlDbTypeCache[typeof(TimeOnly)] = MySqlDbType.Time;
+        TypeToMySqlDbTypeCache[typeof(TimeSpan)] = MySqlDbType.Time;
+    }
+
     public static object? NormalizeMySqlValue(this object? value)
     {
-        // if (value is DateTime { Kind: DateTimeKind.Utc } dt) // timestamptz (offset)
-        //     return dt.ToLocalTime();
+        if (value == DBNull.Value) return null;
         return value;
     }
 
@@ -20,104 +54,136 @@ public static class MySqlUtils
         if (raw == null || raw == DBNull.Value)
             return (DBNull.Value, MySqlDbType.Null);
 
-        // Infer MySqlParameter 
-        // Driver -> FindDataTypeName
-        var p = new MySqlParameter { Value = raw };
-        var npgsqlDbType = p.MySqlDbType;
-
-        // DateTime handling logic specific to MySql 6.0+ (requires UTC for Timestamptz)
         if (raw is DateTime dt)
         {
-            // MySqlConnector 6.0+ default: Kind.Utc -> TimestampTz, Kind.Unspecified/Local -> Timestamp
-            // If we want to force everything to Timestamptz (UTC)
             if (dt.Kind == DateTimeKind.Unspecified)
-            {
                 return (DateTime.SpecifyKind(dt, DateTimeKind.Utc), MySqlDbType.Timestamp);
-            }
-
             if (dt.Kind == DateTimeKind.Local)
-            {
                 return (dt.ToUniversalTime(), MySqlDbType.Timestamp);
-            }
-
-            // Already Utc
             return (dt, MySqlDbType.Timestamp);
         }
 
-        // For Json/Jsonb: If p.MySqlDbType still returns Text/Unknown, 
-        // we could check the type name of 'raw' (JObject, JsonDocument...)
-        // But usually MySqlConnector handles this via Resolver Factories
+        if (raw is DateTimeOffset dto)
+            return (dto.UtcDateTime, MySqlDbType.DateTime);
 
-        // Check if it's not a traditional type (Inferred as Text/Unknown/Object) and not a string
+        if (raw is DateOnly dOnly)
+            return (dOnly, MySqlDbType.Date);
+
+        if (raw is TimeOnly tOnly)
+            return (tOnly, MySqlDbType.Time);
+
+        if (raw is TimeSpan ts)
+            return (ts, MySqlDbType.Time);
+
         var type = raw.GetType();
-        if (raw is not string
-            && !type.IsEnum
-            && type is { IsPrimitive: false, IsValueType: false }
-            && (npgsqlDbType == MySqlDbType.VarChar || npgsqlDbType == MySqlDbType.Text || p.DbType == DbType.Object))
+
+        if (TypeToMySqlDbTypeCache.TryGetValue(type, out var cachedDbType))
+            return (raw, cachedDbType);
+
+        if (type.IsEnum)
+        {
+            var underlyingType = Enum.GetUnderlyingType(type);
+            var underlyingVal = Convert.ChangeType(raw, underlyingType);
+            var enumDbType = TypeToMySqlDbTypeCache.TryGetValue(underlyingType, out var mapped)
+                ? mapped
+                : MySqlDbType.Int32;
+            return (underlyingVal, enumDbType);
+        }
+
+        if (raw is not string && !type.IsValueType)
         {
             try
             {
-                var jsonString = JsonMode.ToJson(raw);
+                var jsonString = JsonSerializer.Serialize(raw, DefaultJsonOptions);
                 return (jsonString, MySqlDbType.JSON);
             }
             catch
             {
-                return (raw, npgsqlDbType);
+                return (raw, MySqlDbType.VarChar);
             }
         }
 
-        return (raw, npgsqlDbType);
+        return (raw, MySqlDbType.VarChar);
     }
 
-    public static object? ConvertStringToMySqlConnectorType(object? value, MySqlDbType npgsqlDbType)
-        // mapping pre build command param 
+    public static object? ConvertStringToMySqlConnectorType(object? value, MySqlDbType mysqlDbType)
     {
         if (value == null || value == DBNull.Value) return DBNull.Value;
 
-        // Intercept and handle Enum immediately, regardless of npgsqlDbType 
         if (value.GetType().IsEnum)
         {
             return Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()));
         }
 
-        if (value is not string && (npgsqlDbType == MySqlDbType.JSON || npgsqlDbType == MySqlDbType.Text))
+        if (value is not string && value is not byte[] && mysqlDbType == MySqlDbType.JSON)
         {
-            return value.ToString();
+            return JsonSerializer.Serialize(value, DefaultJsonOptions);
+        }
+
+        if (value is not string && value is not byte[] && !value.GetType().IsValueType &&
+            mysqlDbType is MySqlDbType.Text or MySqlDbType.MediumText or MySqlDbType.LongText or MySqlDbType.TinyText)
+        {
+            return JsonSerializer.Serialize(value, DefaultJsonOptions);
         }
 
         if (value is not string stringValue)
             return value;
-        if (npgsqlDbType == MySqlDbType.VarChar)
+
+        if (mysqlDbType is MySqlDbType.VarChar or MySqlDbType.String or MySqlDbType.JSON or MySqlDbType.Text)
             return value;
 
-        var p = new MySqlParameter { MySqlDbType = npgsqlDbType };
-        var adoNetType = p.DbType;
+        if (!MySqlDbTypeToDbTypeCache.TryGetValue(mysqlDbType, out var adoNetType))
+        {
+            var p = new MySqlParameter { MySqlDbType = mysqlDbType };
+            adoNetType = p.DbType;
+            MySqlDbTypeToDbTypeCache.TryAdd(mysqlDbType, adoNetType);
+        }
 
         Type targetType = adoNetType switch
         {
             DbType.Guid => typeof(Guid),
+            DbType.SByte => typeof(sbyte),
+            DbType.Byte => typeof(byte),
+            DbType.Int16 => typeof(short),
+            DbType.UInt16 => typeof(ushort),
             DbType.Int32 => typeof(int),
+            DbType.UInt32 => typeof(uint),
             DbType.Int64 => typeof(long),
+            DbType.UInt64 => typeof(ulong),
             DbType.Boolean => typeof(bool),
+            DbType.Date => typeof(DateOnly),
+            DbType.Time => typeof(TimeOnly),
             DbType.DateTime => typeof(DateTime),
             DbType.DateTimeOffset => typeof(DateTimeOffset),
             DbType.Decimal => typeof(decimal),
             DbType.Double => typeof(double),
             DbType.Single => typeof(float),
-            DbType.Byte => typeof(byte),
             _ => typeof(string)
         };
 
         try
         {
+            if (targetType == typeof(DateOnly) &&
+                DateOnly.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dOnly))
+                return dOnly;
+
+            if (targetType == typeof(TimeOnly) &&
+                TimeOnly.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var tOnly))
+                return tOnly;
+
             var converter = TypeDescriptor.GetConverter(targetType);
             return converter.CanConvertFrom(typeof(string))
-                ? converter.ConvertFromString(stringValue)
-                : Convert.ChangeType(stringValue, targetType);
+                ? converter.ConvertFromInvariantString(stringValue)
+                : Convert.ChangeType(stringValue, targetType, CultureInfo.InvariantCulture);
         }
         catch
         {
             return value;
         }
+    }
+
+    public static object? ConvertDbValue(object? dbVal, Type targetType)
+    {
+        return NpOnTypeConverter.ConvertDbValue(dbVal, targetType);
     }
 }

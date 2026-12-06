@@ -1,9 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Services;
 using Grpc.Core;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
-using MicroServices.Account.Definitions.NpOn.ShareAccountConstant;
 using NpOn.Protos.Account.V1;
 using NpOn.Protos.Sso.V1;
 
@@ -26,7 +23,7 @@ public sealed class SsoAccountProtoGrpcService(
         var protoQuery = new AccountLoginQuery
         {
             ClientId = contextService.ClientId,
-            Password = CreateHashPassword(request.Password),
+            Password = request.Password ?? string.Empty,
             AuthType = request.AuthType,
             IsEnableMultiDevice = isUseMultiDevice
         };
@@ -66,14 +63,5 @@ public sealed class SsoAccountProtoGrpcService(
             reply.Model = m;
         }
         return reply;
-    }
-
-    private static string CreateHashPassword(string password)
-    {
-        if (string.IsNullOrWhiteSpace(password)) return string.Empty;
-        var md5Hex = Convert.ToHexString(MD5.HashData(Encoding.ASCII.GetBytes(password))).ToLowerInvariant();
-        byte[] salt = Encoding.UTF8.GetBytes(ContextServiceCode.DefaultSaltPassword);
-        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(md5Hex, salt, 369, HashAlgorithmName.SHA1, 20);
-        return Convert.ToBase64String(hash);
     }
 }

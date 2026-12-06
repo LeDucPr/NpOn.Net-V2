@@ -26,7 +26,7 @@ public static class AuthenticationExtensions
                     EApplicationConfiguration.IsDevEnvironment.GetAppSettingConfig().AsDefaultBool()
                         ? CookieSecurePolicy.SameAsRequest
                         : CookieSecurePolicy.Always;
-                options.Cookie.SameSite = SameSiteMode.Unspecified;
+                options.Cookie.SameSite = SameSiteMode.Lax;
                 options.Cookie.Name =
                     EApplicationConfiguration.CookieAuthenName.GetAppSettingConfig().AsDefaultString();
                 options.LoginPath = string.Empty; //"api/Account/Login";
@@ -50,7 +50,7 @@ public static class AuthenticationExtensions
             .AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options =>
             {
                 string jwtKey = EApplicationConfiguration.JwtTokensKey.GetAppSettingConfig().AsDefaultString();
-                byte[] key = Encoding.ASCII.GetBytes(jwtKey);
+                byte[] key = Encoding.UTF8.GetBytes(jwtKey);
                 string[] validIssuers = EApplicationConfiguration.ValidIssuers.GetAppSettingConfig()
                     ?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
                 string[] validAudiences = EApplicationConfiguration.ValidAudiences.GetAppSettingConfig()
@@ -59,7 +59,7 @@ public static class AuthenticationExtensions
                 bool isUseValidIssuers = validIssuers.Length > 0;
                 bool isUseValidAudiences = validAudiences.Length > 0;
 
-                options.RequireHttpsMetadata = false; // Use false only in dev environment
+                options.RequireHttpsMetadata = !EApplicationConfiguration.IsDevEnvironment.GetAppSettingConfig().AsDefaultBool();
                 options.SaveToken = true;
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
@@ -69,7 +69,8 @@ public static class AuthenticationExtensions
                     ValidateAudience = isUseValidAudiences,
                     ValidIssuers = isUseValidIssuers ? validIssuers : null,
                     ValidAudiences = isUseValidAudiences ? validAudiences : null,
-                    // ValidateLifetime = true,
+                    ValidateLifetime = true,
+                    ClockSkew = TimeSpan.FromSeconds(5),
                 };
             })
             .AddPolicyScheme("BearerOrCookie", "Bearer or Cookie", options =>

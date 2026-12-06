@@ -13,6 +13,17 @@ public interface IRabbitMqConnection
 
     Task<bool> EnsureConnectedAsync() => Task.FromResult(IsConnected);
 
+    Task<IChannel> RentPublishChannelAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(Channel);
+
+    void ReturnPublishChannel(IChannel channel)
+    {
+    }
+
+    Task<IChannel> CreateConsumerChannelAsync(ushort consumerDispatchConcurrency = 1,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(Channel);
+
     Task<string> AddDefaultQueue(string exchangeName, string queueName,
         bool isCreateNewExchangeWhenExisted = false, bool isCreateNewQueueWhenExisted = false,
         string? topicRoutingKey = null, ERabbitMqExchangeType exchangeType = ERabbitMqExchangeType.Direct);

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data;
+using System.Data.Common;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Text;
@@ -20,6 +21,15 @@ namespace Common.Infrastructures.NpOn.PostgresExtCm.Connections;
 
 public class PostgresDriver : NpOnDbDriver
 {
+    private const int DefaultKeepaliveSeconds = 15;
+    private const int DefaultConnectionIdleLifetimeSeconds = 45;
+    private const int DefaultConnectionPruningIntervalSeconds = 10;
+    private const int DefaultConnectionLifetimeSeconds = 300;
+    private const int DefaultConnectTimeoutSeconds = 5;
+
+    private static readonly ConcurrentDictionary<string, NpgsqlDataSource> DataSourceCache =
+        new(StringComparer.Ordinal);
+
     protected NpgsqlConnection? Connection;
     protected readonly IObjectPool<PostgresResultSetWrapper>? ResultSetPool;
 
@@ -30,6 +40,7 @@ public class PostgresDriver : NpOnDbDriver
     public override string Version { get; set; } = "1.0";
 
     public override bool IsValidSession => Connection is { State: ConnectionState.Open };
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.NativeDriverPool;
 
     public PostgresDriver(INpOnConnectOption option, IObjectPoolStore? objectPoolStore = null) : base(option)
     {
@@ -40,6 +51,64 @@ public class PostgresDriver : NpOnDbDriver
         }
     }
 
+    public static string HardenConnectionString(string rawConnectionString)
+    {
+        if (string.IsNullOrWhiteSpace(rawConnectionString))
+            return rawConnectionString;
+
+        var explicitKeys = ExtractNormalizedKeys(rawConnectionString);
+        var builder = new NpgsqlConnectionStringBuilder(rawConnectionString);
+
+        if (!explicitKeys.Contains("Pooling"))
+            builder.Pooling = true;
+
+        if (!explicitKeys.Contains("Keepalive"))
+            builder.KeepAlive = DefaultKeepaliveSeconds;
+
+        if (!explicitKeys.Contains("ConnectionIdleLifetime"))
+            builder.ConnectionIdleLifetime = DefaultConnectionIdleLifetimeSeconds;
+
+        if (!explicitKeys.Contains("ConnectionPruningInterval"))
+            builder.ConnectionPruningInterval = DefaultConnectionPruningIntervalSeconds;
+
+        if (!explicitKeys.Contains("ConnectionLifetime"))
+            builder.ConnectionLifetime = DefaultConnectionLifetimeSeconds;
+
+        if (!explicitKeys.Contains("Timeout")
+            && !explicitKeys.Contains("ConnectTimeout")
+            && !explicitKeys.Contains("ConnectionTimeout"))
+        {
+            builder.Timeout = DefaultConnectTimeoutSeconds;
+        }
+
+        return builder.ConnectionString;
+    }
+
+    private static HashSet<string> ExtractNormalizedKeys(string rawConnectionString)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rawBuilder = new DbConnectionStringBuilder { ConnectionString = rawConnectionString };
+        foreach (string key in rawBuilder.Keys)
+        {
+            keys.Add(key.Replace(" ", string.Empty, StringComparison.Ordinal));
+        }
+
+        return keys;
+    }
+
+    private static NpgsqlDataSource GetOrCreateDataSource(string hardenedConnectionString)
+    {
+        if (DataSourceCache.TryGetValue(hardenedConnectionString, out var existing))
+            return existing;
+
+        var created = NpgsqlDataSource.Create(hardenedConnectionString);
+        if (DataSourceCache.TryAdd(hardenedConnectionString, created))
+            return created;
+
+        created.Dispose();
+        return DataSourceCache[hardenedConnectionString];
+    }
+
     public override async Task ConnectAsync(CancellationToken cancellationToken)
     {
         if (IsValidSession)
@@ -47,29 +116,50 @@ public class PostgresDriver : NpOnDbDriver
             return; // Already connected.
         }
 
-        if (Connection != null)
+        var stale = Interlocked.Exchange(ref Connection, null);
+        if (stale != null)
         {
             try
             {
-                await Connection.DisposeAsync();
+                await stale.DisposeAsync().ConfigureAwait(false);
             }
-            catch { }
-            Connection = null;
+            catch
+            {
+                // Ignore errors disposing stale connection.
+            }
         }
 
-        Connection = new NpgsqlConnection(Option.ConnectionString);
-        await Connection.OpenAsync(cancellationToken);
+        var hardenedConnStr = HardenConnectionString(Option.ConnectionString ?? string.Empty);
+        var dataSource = GetOrCreateDataSource(hardenedConnStr);
+        Connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         Version = _cachedVersion ??= Connection.PostgreSqlVersion.ToString();
         Name = _cachedName ??= (Connection.Host ?? $"PostgresSql {Connection.PostgreSqlVersion.Major}");
     }
 
     public override async Task DisconnectAsync()
     {
-        if (Connection != null)
+        var conn = Interlocked.Exchange(ref Connection, null);
+        if (conn != null)
         {
-            await Connection.CloseAsync();
-            await Connection.DisposeAsync();
-            Connection = null;
+            try
+            {
+                await conn.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore close errors on dropped sockets.
+            }
+            finally
+            {
+                try
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore dispose errors on dropped sockets.
+                }
+            }
         }
     }
 

@@ -11,6 +11,9 @@ namespace Common.Extensions.NpOn.CommonDb.Connections;
 public abstract class NpOnDbDriver : INpOnDbDriver, IAsyncDisposable
 {
     private bool _disposed = false;
+    private long _createdUtcTicks = DateTime.UtcNow.Ticks;
+    private long _lastUsedUtcTicks = DateTime.UtcNow.Ticks;
+
     public abstract string Name { get; set; }
     public abstract string Version { get; set; }
     public abstract bool IsValidSession { get; }
@@ -20,6 +23,15 @@ public abstract class NpOnDbDriver : INpOnDbDriver, IAsyncDisposable
     private readonly object _timerLock = new object();
 
     public bool IsBusy { get; set; } = false;
+
+    public virtual DateTime CreatedUtc => new(Volatile.Read(ref _createdUtcTicks), DateTimeKind.Utc);
+    public virtual DateTime LastUsedUtc => new(Volatile.Read(ref _lastUsedUtcTicks), DateTimeKind.Utc);
+    public virtual EDbPoolStrategy? PreferredPoolStrategy => null;
+
+    public virtual void TouchLastUsed()
+    {
+        Volatile.Write(ref _lastUsedUtcTicks, DateTime.UtcNow.Ticks);
+    }
 
     public virtual object? GetConnection()
     {
@@ -47,7 +59,8 @@ public abstract class NpOnDbDriver : INpOnDbDriver, IAsyncDisposable
 
     public void ResetSessionTimeout()
     {
-        Option.ResetSessionTimeout();
+        TouchLastUsed();
+        Option?.ResetSessionTimeout();
     }
 
 

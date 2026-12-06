@@ -14,6 +14,8 @@ public interface IInterServiceTokenService
 
 public class InterServiceTokenService : IInterServiceTokenService
 {
+    public const string DefaultDevPlaceholderSecret = "NpOn-InterService-Secret-Key-2024-Change-In-Production";
+
     private readonly string _baseSecretKey;
     private readonly TimeSpan _tokenLifetime;
     private readonly TimeSpan _keyRotationPeriod;
@@ -26,8 +28,21 @@ public class InterServiceTokenService : IInterServiceTokenService
         TimeSpan? tokenLifetime = null,
         TimeSpan? keyRotationPeriod = null)
     {
+        bool isProduction = string.Equals(
+            Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"),
+            "Production",
+            StringComparison.OrdinalIgnoreCase);
+
+        if (isProduction &&
+            (string.IsNullOrWhiteSpace(baseSecretKey) ||
+             string.Equals(baseSecretKey.Trim(), DefaultDevPlaceholderSecret, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                "InterServiceSecretKey must be explicitly configured with a non-default secret in Production environment.");
+        }
+
         _baseSecretKey = string.IsNullOrWhiteSpace(baseSecretKey)
-            ? "NpOn-InterService-Secret-Key-2024-Change-In-Production"
+            ? DefaultDevPlaceholderSecret
             : baseSecretKey;
         _tokenLifetime = tokenLifetime.HasValue && tokenLifetime.Value > TimeSpan.Zero
             ? tokenLifetime.Value
@@ -122,7 +137,8 @@ public class InterServiceTokenService : IInterServiceTokenService
                 },
                 ValidateIssuer = false,
                 ValidateAudience = false,
-                ClockSkew = TimeSpan.FromMinutes(10) // Allow clock drift
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.FromSeconds(30) // Tight clock drift window
             };
 
             principal = tokenHandler.ValidateToken(token, validationParameters, out _);

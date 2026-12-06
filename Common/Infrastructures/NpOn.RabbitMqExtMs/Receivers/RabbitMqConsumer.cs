@@ -14,6 +14,9 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
     where T : CommonMessageContent
 {
     private const int MaxConsumerRetries = 5;
+    private const int BaseRetryBackoffMs = 100;
+    private const int MaxRetryBackoffMs = 5_000;
+    private const int MaxTrackedDeliveryAttempts = 10_000;
 
     private readonly ILogger<RabbitMqConsumer<T>>? _logger;
     private readonly IRabbitMqConnection _rabbitMqConnection;
@@ -30,12 +33,19 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
     private readonly AsyncLocal<bool> _inUseDefaultFlow = new();
     private IChannel? _subscribedChannel;
     private int _recoveryLoopRunning;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public ERabbitMqResponseType ResponseType
     {
         get => _responseType;
         set => _responseType = value;
+    }
+
+    public static TimeSpan ComputeRetryBackoff(int attempt)
+    {
+        int clampedAttempt = Math.Clamp(attempt, 1, 10);
+        int delayMs = BaseRetryBackoffMs * (1 << (clampedAttempt - 1));
+        return TimeSpan.FromMilliseconds(Math.Min(delayMs, MaxRetryBackoffMs));
     }
 
     public RabbitMqConsumer(IRabbitMqConnection rabbitMqConnection, ILogger<RabbitMqConsumer<T>>? logger = null,
@@ -47,7 +57,7 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
         _isExternalConnection = true;
         _logger = logger;
         _autoAck = autoAck;
-        _prefetchCount = prefetchCount;
+        _prefetchCount = prefetchCount == 0 ? (ushort)1 : prefetchCount;
         _exchangeType = exchangeType;
         _routeKey = routeKey;
 
@@ -163,34 +173,29 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
             if (_disposed)
                 return;
 
+            if (_subscribedChannel is { IsOpen: true })
+                return;
+
             var routingKey = await _rabbitMqConnection.AddDefaultQueue(
                 _rabbitMqConnection.ExchangeName,
                 QueueName,
-                isCreateNewQueueWhenExisted: true,
+                isCreateNewQueueWhenExisted: false,
                 topicRoutingKey: _routeKey,
                 exchangeType: _exchangeType).ConfigureAwait(false);
 
-            IChannel channel = _rabbitMqConnection.Channel
-                ?? throw new InvalidOperationException("RabbitMQ channel unavailable.");
-
-            if (ReferenceEquals(_subscribedChannel, channel) && channel.IsOpen)
-                return;
-
             if (_subscribedChannel != null)
             {
-                try
-                {
-                    _subscribedChannel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync;
-                }
-                catch
-                {
-                    // Old AutorecoveringChannel may already be disposed by RabbitMqConnection.CreateConnection().
-                }
-                finally
-                {
-                    _subscribedChannel = null;
-                }
+                var oldChannel = _subscribedChannel;
+                _subscribedChannel = null;
+                try { oldChannel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
+                try { await oldChannel.DisposeAsync().ConfigureAwait(false); } catch { }
             }
+
+            // Dedicated per-consumer IChannel with ConsumerDispatchConcurrency = _prefetchCount
+            IChannel channel = await _rabbitMqConnection
+                .CreateConsumerChannelAsync(_prefetchCount, _consumerCts.Token)
+                .ConfigureAwait(false)
+                ?? throw new InvalidOperationException("RabbitMQ consumer channel unavailable.");
 
             channel.ChannelShutdownAsync += OnSubscribedChannelShutdownAsync;
 
@@ -230,14 +235,14 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Deserialize error: {Message}", ex.Message);
+            _logger?.LogError(ex, "Deserialize error: {Message}. Routing poison message to DLQ.", ex.Message);
             await SafeRejectAsync(channel, ea.DeliveryTag, requeue: false).ConfigureAwait(false);
             return;
         }
 
         if (Handler == null || fullEvent?.MessageContent == null)
         {
-            _logger?.LogWarning("Invalid message (DeliveryTag: {DeliveryTag}) or no handler set. Rejecting.", ea.DeliveryTag);
+            _logger?.LogWarning("Invalid message (DeliveryTag: {DeliveryTag}) or no handler set. Rejecting to DLQ.", ea.DeliveryTag);
             await SafeRejectAsync(channel, ea.DeliveryTag, requeue: false).ConfigureAwait(false);
             return;
         }
@@ -276,6 +281,11 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
         }
         catch (Exception ex)
         {
+            if (_deliveryAttempts.Count > MaxTrackedDeliveryAttempts)
+            {
+                _deliveryAttempts.Clear();
+            }
+
             int attempts = _deliveryAttempts.AddOrUpdate(attemptKey, 1, (_, prev) => prev + 1);
             bool shouldRequeue = attempts < MaxConsumerRetries;
             _logger?.LogError(ex,
@@ -285,7 +295,19 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
             if (!shouldRequeue)
             {
                 _deliveryAttempts.TryRemove(attemptKey, out _);
+                // requeue: false routes the dead-lettered message to the configured x-dead-letter-exchange / DLQ
                 await SafeRejectAsync(channel, ea.DeliveryTag, requeue: false).ConfigureAwait(false);
+                return;
+            }
+
+            // Bounded exponential backoff before requeue to prevent zero-backoff tight-loop CPU/broker burn
+            try
+            {
+                await Task.Delay(ComputeRetryBackoff(attempts), _consumerCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _deliveryAttempts.TryRemove(attemptKey, out _);
                 return;
             }
 
@@ -319,24 +341,21 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
         if (_disposed) return;
         _disposed = true;
         _rabbitMqConnection.ReconnectedAsync -= OnConnectionReconnectedAsync;
+        _consumerCts.Cancel();
+
         if (_subscribedChannel != null)
         {
-            try
-            {
-                _subscribedChannel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync;
-            }
-            catch
-            {
-                // Ignore ObjectDisposedException if channel was already disposed.
-            }
-            finally
-            {
-                _subscribedChannel = null;
-            }
+            var ch = _subscribedChannel;
+            _subscribedChannel = null;
+            try { ch.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
+            try { ch.CloseAsync().GetAwaiter().GetResult(); } catch { }
+            try { ch.Dispose(); } catch { }
         }
-        _consumerCts.Cancel();
+
+        _deliveryAttempts.Clear();
         _consumerCts.Dispose();
         _consumeLock.Dispose();
+
         if (!_isExternalConnection && _rabbitMqConnection is IDisposable disposableConnection)
         {
             disposableConnection.Dispose();

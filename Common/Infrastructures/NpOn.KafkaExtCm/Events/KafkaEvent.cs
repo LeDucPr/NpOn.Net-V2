@@ -13,4 +13,5 @@ public class KafkaEvent<T> : IKafkaEvent where T : CommonMessageContent
     [ProtoMember(4)] public DateTime Timestamp { get; set; } = DateTime.UtcNow;
     [ProtoMember(5)] public Dictionary<string, string>? Headers { get; set; }
     [ProtoMember(6)] public T? MessageContent { get; set; }
+    [ProtoMember(7)] public string? PartitionKey { get; set; }
 }

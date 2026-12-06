@@ -28,8 +28,16 @@ public class HostingApp(
 
     public async Task LoginStressTest()
     {
+        string? testUsername = Environment.GetEnvironmentVariable("NPON_STRESS_TEST_USERNAME");
+        string? testPassword = Environment.GetEnvironmentVariable("NPON_STRESS_TEST_PASSWORD");
+        string testClientId = Environment.GetEnvironmentVariable("NPON_STRESS_TEST_CLIENT_ID") ?? "STRESS_TEST_CLIENT";
+
+        if (string.IsNullOrWhiteSpace(testUsername) || string.IsNullOrWhiteSpace(testPassword))
+            throw new InvalidOperationException(
+                "NPON_STRESS_TEST_USERNAME and NPON_STRESS_TEST_PASSWORD environment variables must be set before running LoginStressTest.");
+
         int totalRequests = 500; // Tổng số lần login muốn test
-        int maxParallelism = 100; 
+        int maxParallelism = 100;
 
         using var semaphore = new SemaphoreSlim(maxParallelism);
 
@@ -44,10 +52,10 @@ public class HostingApp(
             {
                 var loginResponse = await authenticationService.Login(new AccountLoginQuery
                 {
-                    UserName = "KhaBanh",
-                    Password = "jyGimGTAj2niJMgxijU7x7iR1RA=",
+                    UserName = testUsername,
+                    Password = testPassword,
                     AuthType = EAuthentication.WebApp,
-                    ClientId = "WEB_TEST_C"
+                    ClientId = testClientId
                 });
 
                 if (loginResponse?.Data != null)
@@ -90,49 +98,4 @@ public class HostingApp(
         logger.LogInformation($"Tốc độ trung bình: {totalRequests / watch.Elapsed.TotalSeconds:F2} req/s");
         logger.LogInformation("--------------------------------------------");
     }
-
-    // public async Task LoginStressTest()
-    // {
-    //     int totalTasks = 100;
-    //     int iterationsPerTask = 5;
-    //
-    //     // Tạo danh sách 10 Task
-    //     var tasks = Enumerable.Range(1, totalTasks).Select(async taskId =>
-    //     {
-    //         for (int i = 1; i <= iterationsPerTask; i++)
-    //         {
-    //             try
-    //             {
-    //                 var loginResponse = await authenticationService.Login(new AccountLoginQuery
-    //                 {
-    //                     UserName = "KhaBanh",
-    //                     Password = "jyGimGTAj2niJMgxijU7x7iR1RA=",
-    //                     AuthType = EAuthentication.WebApp,
-    //                     ClientId = "WEB_TEST_C"
-    //                 });
-    //
-    //                 if (loginResponse.Data == null)
-    //                 {
-    //                     Console.WriteLine($"[Thread {taskId}] Chết tại lần thứ {i}");
-    //                 }
-    //                 else
-    //                 {
-    //                     // // Chỉ in ra mỗi 100 lần để tránh nghẽn Console (Console.WriteLine rất chậm)
-    //                     // if (i % 100 == 0)
-    //                     //     Console.WriteLine($"[Thread {taskId}] ---- Pass {i} -- {loginResponse.Data.FullName}");
-    //                     Console.WriteLine($"[Thread {taskId}] ---- Pass {i} -- {loginResponse.Data.FullName}");
-    //                 }
-    //             }
-    //             catch (Exception ex)
-    //             {
-    //                 Console.WriteLine($"[Thread {taskId}] Lỗi hệ thống: {ex.Message}");
-    //             }
-    //         }
-    //     });
-    //
-    //     // Chạy tất cả cùng lúc
-    //     await Task.WhenAll(tasks);
-    //
-    //     logger.LogInformation("Tất cả luồng đã hoàn thành.");
-    // }
 }

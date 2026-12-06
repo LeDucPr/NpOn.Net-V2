@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using Common.Extensions.NpOn.ICommonDb.Connections;
@@ -79,6 +79,7 @@ public class NpOnDbConnection<T> : NpOnDbConnection where T : INpOnDbDriver
             _state = ConnectionState.Connecting;
             _logger.LogInformation("Opening database connection...");
             await _dbDriver.ConnectAsync(cancellationToken);
+            _dbDriver.TouchLastUsed();
             _state = ConnectionState.Open;
             _logger.LogInformation("Database connection opened successfully.");
         }
@@ -92,7 +93,7 @@ public class NpOnDbConnection<T> : NpOnDbConnection where T : INpOnDbDriver
 
     public override async Task CloseAsync()
     {
-        if (_state == ConnectionState.Closed)
+        if (_state == ConnectionState.Closed && !_dbDriver.IsValidSession)
         {
             return;
         }

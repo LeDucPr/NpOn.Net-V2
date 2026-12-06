@@ -31,11 +31,14 @@ public class MssqlCell<T> : NpOnCell<T>
             TypeCode.Decimal => DbType.Decimal,
             TypeCode.DateTime => DbType.DateTime,
             TypeCode.String => DbType.String,
+            TypeCode.Char => DbType.StringFixedLength,
             _ => type switch
             {
                 _ when type == typeof(Guid) => DbType.Guid,
                 _ when type == typeof(byte[]) => DbType.Binary,
                 _ when type == typeof(DateTimeOffset) => DbType.DateTimeOffset,
+                _ when type == typeof(DateOnly) => DbType.Date,
+                _ when type == typeof(TimeOnly) => DbType.Time,
                 _ when type == typeof(TimeSpan) => DbType.Time,
                 _ => DbType.Object
             }

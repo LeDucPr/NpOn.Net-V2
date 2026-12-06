@@ -3,6 +3,7 @@ using Cassandra;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
+using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
@@ -19,6 +20,7 @@ public class CassandraDriver : NpOnDbDriver
     public sealed override string Version { get; set; }
 
     public override bool IsValidSession => _session is { IsDisposed: false };
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
 
     public CassandraDriver(CassandraConnectOption option, IObjectPoolStore? objectPoolStore = null) : base(option)
     {
@@ -33,6 +35,19 @@ public class CassandraDriver : NpOnDbDriver
         if (IsValidSession)
         {
             return;
+        }
+
+        var staleSession = Interlocked.Exchange(ref _session, null);
+        if (staleSession != null && !staleSession.IsDisposed)
+        {
+            try
+            {
+                await staleSession.ShutdownAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore errors shutting down stale session.
+            }
         }
 
         if (_cluster == null)
@@ -53,21 +68,56 @@ public class CassandraDriver : NpOnDbDriver
 
     public override async Task DisconnectAsync()
     {
-        if (!Option.IsShutdownImmediate)
+        var session = Interlocked.Exchange(ref _session, null);
+        var cluster = Interlocked.Exchange(ref _cluster, null);
+        bool shutdownImmediate = Option?.IsShutdownImmediate ?? false;
+
+        if (!shutdownImmediate)
         {
-            if (_session != null)
-                await _session.ShutdownAsync().ConfigureAwait(false);
-            if (_cluster != null)
-                await _cluster.ShutdownAsync().ConfigureAwait(false);
+            if (session != null)
+            {
+                try
+                {
+                    await session.ShutdownAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore session shutdown errors on dropped cluster connection.
+                }
+            }
+
+            if (cluster != null)
+            {
+                try
+                {
+                    await cluster.ShutdownAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore cluster shutdown errors on dropped connection.
+                }
+            }
         }
         else
         {
-            _session?.Dispose();
-            _cluster?.Dispose();
-        }
+            try
+            {
+                session?.Dispose();
+            }
+            catch
+            {
+                // Ignore session dispose errors.
+            }
 
-        _session = null;
-        _cluster = null;
+            try
+            {
+                cluster?.Dispose();
+            }
+            catch
+            {
+                // Ignore cluster dispose errors.
+            }
+        }
     }
 
     public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
@@ -201,6 +251,10 @@ public class CassandraDriver : NpOnDbDriver
 
     private HashSet<string> GetPrimaryKeys(string keyspaceName, string tableName)
     {
+        if (!SqlIdentifierValidator.IsValidIdentifier(keyspaceName) ||
+            !SqlIdentifierValidator.IsValidIdentifier(tableName))
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         var cacheKey = $"{keyspaceName}.{tableName}";
         if (PrimaryKeyCache.TryGetValue(cacheKey, out var cached))
             return cached;
@@ -229,8 +283,11 @@ public class CassandraDriver : NpOnDbDriver
             {
                 if (_session != null)
                 {
-                    var cql = $"SELECT column_name, kind FROM system_schema.columns WHERE keyspace_name = '{keyspaceName}' AND table_name = '{tableName}';";
-                    var rs = _session.Execute(cql);
+                    var stmt = new SimpleStatement(
+                        "SELECT column_name, kind FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?",
+                        keyspaceName,
+                        tableName);
+                    var rs = _session.Execute(stmt);
                     foreach (var row in rs)
                     {
                         var kind = row.GetValue<string>("kind");

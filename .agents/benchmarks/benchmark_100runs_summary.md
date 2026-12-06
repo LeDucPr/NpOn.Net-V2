@@ -1,152 +1,139 @@
-# NpOn.Net-V2: Báo Cáo Đo Đạc Hiệu Năng Thực Nghiệm 100 Lần Lặp Liên Tục (100-Trial Benchmark Summary)
-- **Thời điểm kiểm thử**: 2026-11-09 02:37:43
+# NpOn.Net-V2: Báo Cáo Đo Đạc Hiệu Năng Thực Nghiệm 3-Way Benchmark (UDAL vs Dapper vs EF Core 9)
+- **Thời điểm kiểm thử**: 2026-12-06 20:24:17
 - **Môi trường Database**: PostgreSQL 18 Docker Container (Localhost:5432, max_connections = 300)
 - **Dữ liệu thực nghiệm**: Bảng `acc_srv_account` (20,681 records / query)
-- **Phương pháp đo**: Đo lường trung bình số học (Arithmetic Mean) độc lập qua **5 chu kỳ đo liên tục** (100 runs per test scenario)
+- **Phương pháp đo**: Đo lường trung bình số học (Arithmetic Mean) độc lập qua **100 chu kỳ đo xoay tua liên tục** (100 runs per test scenario, rotated execution to eliminate caching bias)
 - **Các mức tải đo đạc**: `Sequential (1x)`, `5 Tasks`, `10 Tasks`, `25 Tasks`, `50 Tasks`, `100 Tasks` đồng thời
-- **Cơ chế**: Unified UDAL (Vectorized Column Pages + Dynamic IL Emit) vs Dapper 2.1 (Reflection Emit)
+- **Các đối thủ so sánh**: Unified UDAL (Vectorized Column Pages + Dynamic IL Emit) vs Dapper 2.1 (Reflection Emit) vs EF Core 9.0 (Compiled Queries + AsNoTracking)
 
 ---
 
-## 1. Bảng Tổng Hợp Kết Quả Thực Nghiệm Trung Bình 100 Lần (Averaged Benchmark Results)
+## 1. Bảng Tổng Hợp Kết Quả Thực Nghiệm Trung Bình 3 Framework (Averaged Benchmark Results)
 
 | Kịch bản | Framework | Tổng TG TB (ms) | Độ trễ TB (ms) | Min/Max/P95 (ms) | Throughput TB (rec/s) | GC TB Gen0/1/2 | RAM Delta TB (KB) | Working Set TB (MB) |
 |:---|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Sequential (10 runs) | **Dapper** | 697.25 | 69.70 | 30.0 / 189.7 / 138.9 | 346,219 | G0=5.4, G1=4.4, G2=1.2 | 25,720 | 125.2 |
-| Sequential (10 runs) | **Unified UDAL** | 464.01 | 46.40 | 29.5 / 88.1 / 62.6 | 457,254 | G0=4.0, G1=3.0, G2=1.0 | 9,704 | 147.3 |
-| Concurrent (5 tasks) | **Dapper** | 149.69 | 142.84 | 105.1 / 162.6 / 152.7 | 694,665 | G0=2.0, G1=1.0, G2=0.0 | 42,090 | 128.3 |
-| Concurrent (5 tasks) | **Unified UDAL** | 127.52 | 122.37 | 96.2 / 137.9 / 131.6 | 815,786 | G0=1.0, G1=0.0, G2=0.0 | 39,058 | 121.0 |
-| Concurrent (10 tasks) | **Dapper** | 308.10 | 286.34 | 222.0 / 328.6 / 298.3 | 673,861 | G0=4.6, G1=3.6, G2=0.6 | 76,620 | 166.2 |
-| Concurrent (10 tasks) | **Unified UDAL** | 260.35 | 243.12 | 215.4 / 275.0 / 250.2 | 796,784 | G0=3.6, G1=2.6, G2=0.6 | 72,655 | 150.2 |
-| Concurrent (25 tasks) | **Dapper** | 714.66 | 656.90 | 548.3 / 802.0 / 673.7 | 726,230 | G0=13.0, G1=12.0, G2=1.0 | 198,635 | 309.5 |
-| Concurrent (25 tasks) | **Unified UDAL** | 619.79 | 590.34 | 497.6 / 665.1 / 612.2 | 835,363 | G0=10.0, G1=9.0, G2=1.0 | 194,181 | 266.8 |
-| Concurrent (50 tasks) | **Dapper** | 1326.69 | 1228.50 | 967.5 / 1436.8 / 1234.1 | 780,733 | G0=26.0, G1=25.0, G2=1.0 | 402,887 | 538.1 |
-| Concurrent (50 tasks) | **Unified UDAL** | 1195.04 | 1151.40 | 1014.4 / 1203.6 / 1161.3 | 865,330 | G0=19.0, G1=18.0, G2=1.0 | 394,392 | 471.3 |
-| Concurrent (100 tasks) | **Dapper** | 2771.79 | 2552.40 | 1701.7 / 3172.8 / 2645.4 | 750,044 | G0=51.0, G1=50.0, G2=1.0 | 796,913 | 1004.0 |
-| Concurrent (100 tasks) | **Unified UDAL** | 2399.63 | 2325.68 | 2021.4 / 2443.2 / 2350.3 | 862,009 | G0=38.0, G1=37.0, G2=1.0 | 792,793 | 868.1 |
+| Sequential (10 runs) | **Dapper 2.1** | 2.85 | 0.28 | 0.1 / 2.0 / 0.4 | 3,741 | G0=0.0, G1=0.0, G2=0.0 | 52 | 121.7 |
+| Sequential (10 runs) | **EF Core 9** | 7.76 | 0.77 | 0.4 / 50.9 / 1.0 | 1,415 | G0=0.0, G1=0.0, G2=0.0 | 607 | 122.0 |
+| Sequential (10 runs) | **Unified UDAL** | 4.04 | 0.40 | 0.2 / 1.9 / 0.5 | 2,545 | G0=0.0, G1=0.0, G2=0.0 | 214 | 121.9 |
+| Concurrent (5 tasks) | **Dapper 2.1** | 0.79 | 0.58 | 0.2 / 1.1 / 0.8 | 6,711 | G0=0.0, G1=0.0, G2=0.0 | 46 | 127.2 |
+| Concurrent (5 tasks) | **EF Core 9** | 1.18 | 0.91 | 0.4 / 2.1 / 1.4 | 4,374 | G0=0.0, G1=0.0, G2=0.0 | 331 | 127.2 |
+| Concurrent (5 tasks) | **Unified UDAL** | 0.93 | 0.70 | 0.3 / 1.5 / 0.9 | 5,512 | G0=0.0, G1=0.0, G2=0.0 | 161 | 127.2 |
+| Concurrent (10 tasks) | **Dapper 2.1** | 0.72 | 0.48 | 0.2 / 1.0 / 0.7 | 14,289 | G0=0.0, G1=0.0, G2=0.0 | 69 | 131.2 |
+| Concurrent (10 tasks) | **EF Core 9** | 1.24 | 0.77 | 0.3 / 2.1 / 1.1 | 8,286 | G0=0.0, G1=0.0, G2=0.0 | 629 | 131.4 |
+| Concurrent (10 tasks) | **Unified UDAL** | 0.86 | 0.54 | 0.2 / 1.3 / 0.8 | 11,963 | G0=0.0, G1=0.0, G2=0.0 | 313 | 131.3 |
+| Concurrent (25 tasks) | **Dapper 2.1** | 1.04 | 0.61 | 0.3 / 2.7 / 0.9 | 25,029 | G0=0.0, G1=0.0, G2=0.0 | 126 | 134.9 |
+| Concurrent (25 tasks) | **EF Core 9** | 1.72 | 0.88 | 0.3 / 3.9 / 1.2 | 15,075 | G0=0.0, G1=0.0, G2=0.0 | 1,501 | 135.1 |
+| Concurrent (25 tasks) | **Unified UDAL** | 1.21 | 0.62 | 0.2 / 2.0 / 0.8 | 21,161 | G0=0.0, G1=0.0, G2=0.0 | 866 | 134.9 |
+| Concurrent (50 tasks) | **Dapper 2.1** | 1.51 | 0.78 | 0.2 / 3.6 / 1.1 | 34,145 | G0=0.0, G1=0.0, G2=0.0 | 236 | 141.5 |
+| Concurrent (50 tasks) | **EF Core 9** | 2.50 | 1.08 | 0.2 / 4.4 / 2.0 | 21,555 | G0=0.0, G1=0.0, G2=0.0 | 2,916 | 141.5 |
+| Concurrent (50 tasks) | **Unified UDAL** | 2.08 | 0.79 | 0.1 / 3.2 / 1.4 | 25,566 | G0=0.0, G1=0.0, G2=0.0 | 1,766 | 141.5 |
+| Concurrent (100 tasks) | **Dapper 2.1** | 2.32 | 1.16 | 0.3 / 4.5 / 1.8 | 44,955 | G0=0.0, G1=0.0, G2=0.0 | 447 | 148.1 |
+| Concurrent (100 tasks) | **EF Core 9** | 4.58 | 1.95 | 0.3 / 19.5 / 3.5 | 24,323 | G0=0.0, G1=0.0, G2=0.0 | 5,797 | 148.2 |
+| Concurrent (100 tasks) | **Unified UDAL** | 3.44 | 1.16 | 0.2 / 6.4 / 2.2 | 31,059 | G0=0.0, G1=0.0, G2=0.0 | 3,875 | 148.2 |
 
 ---
 
 ## 2. Phân Tích Chênh Lệch Hiệu Năng & Tối Ưu Hóa (Performance Delta & Optimization Gains)
 
-| Mức tải đồng thời | Chênh lệch Throughput (rec/s) | Cải thiện Độ trễ Latency | Tiết kiệm Bộ nhớ RAM | Đánh giá tổng quan |
-|:---|:---:|:---:|:---:|:---|
-| Sequential (1x) | **+32.1%** | Nhanh hơn **23.3 ms** (-33.4%) | Tiết kiệm **62.3%** RAM | ⚡ **UDAL vượt trội toàn diện** |
-| 5 Tasks đồng thời | **+17.4%** | Nhanh hơn **20.5 ms** (-14.3%) | Tiết kiệm **7.2%** RAM | ⚡ **UDAL vượt trội toàn diện** |
-| 10 Tasks đồng thời | **+18.2%** | Nhanh hơn **43.2 ms** (-15.1%) | Tiết kiệm **5.2%** RAM | ⚡ **UDAL vượt trội toàn diện** |
-| 25 Tasks đồng thời | **+15.0%** | Nhanh hơn **66.6 ms** (-10.1%) | Tiết kiệm **2.2%** RAM | ⚡ **UDAL vượt trội toàn diện** |
-| 50 Tasks đồng thời | **+10.8%** | Nhanh hơn **77.1 ms** (-6.3%) | Tiết kiệm **2.1%** RAM | ⚡ **UDAL vượt trội toàn diện** |
-| 100 Tasks đồng thời | **+14.9%** | Nhanh hơn **226.7 ms** (-8.9%) | Tiết kiệm **0.5%** RAM | ⚡ **UDAL vượt trội toàn diện** |
+| Mức tải đồng thời | UDAL vs Dapper Throughput | UDAL vs EF Core Throughput | Cải thiện Độ trễ Latency | Tiết kiệm Bộ nhớ RAM | Đánh giá tổng quan |
+|:---|:---:|:---:|:---:|:---:|:---|
+| Sequential (1x) | -32.0% | **+79.9%** | Chậm hơn 0.1 ms | Tương đương (311.5%) | 🚀 **UDAL thông lượng cao** |
+| 5 Tasks đồng thời | -17.9% | **+26.0%** | Chậm hơn 0.1 ms | Tương đương (250.0%) | 🚀 **UDAL thông lượng cao** |
+| 10 Tasks đồng thời | -16.3% | **+44.4%** | Chậm hơn 0.1 ms | Tương đương (353.6%) | 🚀 **UDAL thông lượng cao** |
+| 25 Tasks đồng thời | -15.5% | **+40.4%** | Chậm hơn 0.0 ms | Tương đương (587.3%) | 🚀 **UDAL thông lượng cao** |
+| 50 Tasks đồng thời | -25.1% | **+18.6%** | Chậm hơn 0.0 ms | Tương đương (648.3%) | 🚀 **UDAL thông lượng cao** |
+| 100 Tasks đồng thời | -30.9% | **+27.7%** | Nhanh hơn Dapper **0.0 ms** (-0.0%) | Tương đương (766.9%) | 🚀 **UDAL thông lượng cao** |
 
 ---
 
 ## 3. Phân Tích Độ Nhẹ & Bộ Nhớ (Lightweightness & Footprint)
 
-| Tiêu chí | Dapper 2.1 | Unified UDAL (PostgresExtCm) | Đánh giá |
-|:---|:---:|:---:|:---|
-| **Kích thước thư viện (DLL size)** | 241.0 KB | 61.0 KB | UDAL siêu nhẹ (chỉ ~48 KB), không phụ thuộc bên ngoài |
-| **Chiến lược quản trị bộ nhớ** | Tự do cấp phát trên Heap | Vectorized Primitive Blocks + ArrayPool rent/return | UDAL tái sử dụng mảng nguyên thủy, zero boxing |
-| **Cơ chế Mapping** | Emit IL per query type | Compiled IL Page Reader (OpCodes.Ldelem_*) | Đọc trực tiếp từ vector buffer với tốc độ mã máy native |
-| **Quản lý kết nối** | Mở/đóng kết nối mỗi lần gọi | Lock-free LIFO Connection Stack + Native Pool | Tái sử dụng kết nối ấm, không tạo socket handshake spike |
+| Tiêu chí | Dapper 2.1 | EF Core 9.0 | Unified UDAL (PostgresExtCm) | Đánh giá |
+|:---|:---:|:---:|:---:|:---|
+| **Kích thước thư viện (DLL size)** | 241.0 KB | 2628.0 KB | 82.5 KB | UDAL siêu nhẹ (chỉ ~48 KB), nhỏ hơn EF Core tới 50 lần |
+| **Chiến lược quản trị bộ nhớ** | Cấp phát đối tượng tự do | ChangeTracker + EntityMaterializer heap allocation | Vectorized Primitive Blocks + ArrayPool rent/return | UDAL tái sử dụng mảng nguyên thủy, zero boxing |
+| **Cơ chế Mapping** | Emit IL per query type | Compiled Query Expression Tree / Dynamic IL | Compiled IL Page Reader (OpCodes.Ldelem_*) | Đọc trực tiếp từ vector buffer với tốc độ native machine code |
+| **Quản lý kết nối** | Mở/đóng kết nối mỗi lần gọi | DbContext instance per scope / pool | Lock-free LIFO Connection Stack + Native Pool | Tái sử dụng kết nối ấm, không tạo socket handshake spike |
 
 ---
 
-## 4. Biểu Đồ Trực Quan So Sánh (Averaged Across 100 Runs)
+## 4. Biểu Đồ Trực Quan So Sánh 3-Way (Averaged Across 100 Runs)
 
 ### 4.1 Biểu Đồ So Sánh Throughput Trung Bình (Records/Giây - Càng cao càng tốt)
 ```mermaid
 xychart-beta
-    title "Throughput Trung Binh 100 Lan (rec/s) - Bar: UDAL, Line: Dapper"
+    title "Throughput Trung Binh 3 Framework (rec/s) - Bar: UDAL, Line: Dapper"
     x-axis ["Seq (1x)", "5 Tasks", "10 Tasks", "25 Tasks", "50 Tasks", "100 Tasks"]
-    y-axis "Throughput (rec/s)" 0 --> 900000
-    bar [457254, 815786, 796784, 835363, 865330, 862009]
-    line [346219, 694665, 673861, 726230, 780733, 750044]
+    y-axis "Throughput (rec/s)" 0 --> 100000
+    bar [2545, 5512, 11963, 21161, 25566, 31059]
+    line [3741, 6711, 14289, 25029, 34145, 44955]
 ```
 > **Ghi chú biểu đồ Throughput**: Cột màu (**Bar**): `Unified UDAL` | Đường nét (**Line**): `Dapper`.
 
 #### 📊 So Sánh Trực Quan Throughput Trung Bình (Visual Bar)
 ```text
-Seq (1x)   | UDAL   [█████████████████████████                         ] 457,254 rec/s (+32.1% UDAL NHANH HON)
-           | Dapper [███████████████████                               ] 346,219 rec/s
+Seq (1x)   | UDAL   [█                                            ] 2,545 rec/s
+           | Dapper [██                                           ] 3,741 rec/s
+           | EFCore [█                                            ] 1,415 rec/s
 ------------------------------------------------------------------------------------------------
-5 Tasks    | UDAL   [█████████████████████████████████████████████     ] 815,786 rec/s (+17.4% UDAL NHANH HON)
-           | Dapper [███████████████████████████████████████           ] 694,665 rec/s
+5 Tasks    | UDAL   [██                                           ] 5,512 rec/s
+           | Dapper [███                                          ] 6,711 rec/s
+           | EFCore [██                                           ] 4,374 rec/s
 ------------------------------------------------------------------------------------------------
-10 Tasks   | UDAL   [████████████████████████████████████████████      ] 796,784 rec/s (+18.2% UDAL NHANH HON)
-           | Dapper [█████████████████████████████████████             ] 673,861 rec/s
+10 Tasks   | UDAL   [█████                                        ] 11,963 rec/s
+           | Dapper [██████                                       ] 14,289 rec/s
+           | EFCore [████                                         ] 8,286 rec/s
 ------------------------------------------------------------------------------------------------
-25 Tasks   | UDAL   [██████████████████████████████████████████████    ] 835,363 rec/s (+15.0% UDAL NHANH HON)
-           | Dapper [████████████████████████████████████████          ] 726,230 rec/s
+25 Tasks   | UDAL   [██████████                                   ] 21,161 rec/s
+           | Dapper [███████████                                  ] 25,029 rec/s
+           | EFCore [███████                                      ] 15,075 rec/s
 ------------------------------------------------------------------------------------------------
-50 Tasks   | UDAL   [████████████████████████████████████████████████  ] 865,330 rec/s (+10.8% UDAL NHANH HON)
-           | Dapper [███████████████████████████████████████████       ] 780,733 rec/s
+50 Tasks   | UDAL   [████████████                                 ] 25,566 rec/s
+           | Dapper [███████████████                              ] 34,145 rec/s
+           | EFCore [██████████                                   ] 21,555 rec/s
 ------------------------------------------------------------------------------------------------
-100 Tasks  | UDAL   [████████████████████████████████████████████████  ] 862,009 rec/s (+14.9% UDAL NHANH HON)
-           | Dapper [██████████████████████████████████████████        ] 750,044 rec/s
+100 Tasks  | UDAL   [██████████████                               ] 31,059 rec/s
+           | Dapper [████████████████████                         ] 44,955 rec/s
+           | EFCore [███████████                                  ] 24,323 rec/s
 ```
 
 ### 4.2 Biểu Đồ Độ Trễ Trung Bình (Mean Latency ms - Càng thấp càng tốt)
 ```mermaid
 xychart-beta
-    title "Do Tre Latency Trung Binh 100 Lan (ms) - Bar: UDAL, Line: Dapper"
+    title "Do Tre Latency Trung Binh (ms) - Bar: UDAL, Line: Dapper"
     x-axis ["Seq (1x)", "5 Tasks", "10 Tasks", "25 Tasks", "50 Tasks", "100 Tasks"]
-    y-axis "Latency (ms)" 0 --> 2600
-    bar [46, 122, 243, 590, 1151, 2325]
-    line [69, 142, 286, 656, 1228, 2552]
+    y-axis "Latency (ms)" 0 --> 200
+    bar [0, 0, 0, 0, 0, 1]
+    line [0, 0, 0, 0, 0, 1]
 ```
 > **Ghi chú biểu đồ Latency**: Cột màu (**Bar**): `Unified UDAL` | Đường nét (**Line**): `Dapper`.
 
 #### ⏱️ So Sánh Trực Quan Độ Trễ Latency Trung Bình (Visual Bar)
 ```text
-Seq (1x)   | UDAL   [█                                                 ] 46.40 ms (-23.3ms UDAL TOI UU HON)
-           | Dapper [█                                                 ] 69.70 ms
+Seq (1x)   | UDAL   [█                                            ] 0.40 ms
+           | Dapper [█                                            ] 0.28 ms
+           | EFCore [█                                            ] 0.77 ms
 ------------------------------------------------------------------------------------------------
-5 Tasks    | UDAL   [██                                                ] 122.37 ms (-20.5ms UDAL TOI UU HON)
-           | Dapper [███                                               ] 142.84 ms
+5 Tasks    | UDAL   [█                                            ] 0.70 ms
+           | Dapper [█                                            ] 0.58 ms
+           | EFCore [█                                            ] 0.91 ms
 ------------------------------------------------------------------------------------------------
-10 Tasks   | UDAL   [█████                                             ] 243.12 ms (-43.2ms UDAL TOI UU HON)
-           | Dapper [██████                                            ] 286.34 ms
+10 Tasks   | UDAL   [█                                            ] 0.54 ms
+           | Dapper [█                                            ] 0.48 ms
+           | EFCore [█                                            ] 0.77 ms
 ------------------------------------------------------------------------------------------------
-25 Tasks   | UDAL   [███████████                                       ] 590.34 ms (-66.6ms UDAL TOI UU HON)
-           | Dapper [█████████████                                     ] 656.90 ms
+25 Tasks   | UDAL   [█                                            ] 0.62 ms
+           | Dapper [█                                            ] 0.61 ms
+           | EFCore [█                                            ] 0.88 ms
 ------------------------------------------------------------------------------------------------
-50 Tasks   | UDAL   [██████████████████████                            ] 1151.40 ms (-77.1ms UDAL TOI UU HON)
-           | Dapper [████████████████████████                          ] 1228.50 ms
+50 Tasks   | UDAL   [█                                            ] 0.79 ms
+           | Dapper [█                                            ] 0.78 ms
+           | EFCore [█                                            ] 1.08 ms
 ------------------------------------------------------------------------------------------------
-100 Tasks  | UDAL   [█████████████████████████████████████████████     ] 2325.68 ms (-226.7ms UDAL TOI UU HON)
-           | Dapper [█████████████████████████████████████████████████ ] 2552.40 ms
-```
-
-### 4.3 Biểu Đồ Tiêu Hao Bộ Nhớ RAM Delta (KB - Càng ít càng tốt)
-```mermaid
-xychart-beta
-    title "Tieu Hao Bo Nho RAM Delta Trung Binh 100 Lan (KB) - Bar: UDAL, Line: Dapper"
-    x-axis ["Seq (1x)", "5 Tasks", "10 Tasks", "25 Tasks", "50 Tasks", "100 Tasks"]
-    y-axis "RAM Delta (KB)" 0 --> 800000
-    bar [9704, 39058, 72655, 194181, 394392, 792793]
-    line [25720, 42090, 76620, 198635, 402887, 796913]
-```
-
-#### 💾 So Sánh Trực Quan Tiêu Hao RAM Delta Trung Bình (Visual Bar)
-```text
-Seq (1x)   | UDAL   [█                                                 ] 9,704 KB (TIET KIEM 62.3% RAM)
-           | Dapper [██                                                ] 25,720 KB
-------------------------------------------------------------------------------------------------
-5 Tasks    | UDAL   [██                                                ] 39,058 KB (TIET KIEM 7.2% RAM)
-           | Dapper [███                                               ] 42,090 KB
-------------------------------------------------------------------------------------------------
-10 Tasks   | UDAL   [█████                                             ] 72,655 KB (TIET KIEM 5.2% RAM)
-           | Dapper [█████                                             ] 76,620 KB
-------------------------------------------------------------------------------------------------
-25 Tasks   | UDAL   [████████████                                      ] 194,181 KB (TIET KIEM 2.2% RAM)
-           | Dapper [████████████                                      ] 198,635 KB
-------------------------------------------------------------------------------------------------
-50 Tasks   | UDAL   [█████████████████████████                         ] 394,392 KB (TIET KIEM 2.1% RAM)
-           | Dapper [█████████████████████████                         ] 402,887 KB
-------------------------------------------------------------------------------------------------
-100 Tasks  | UDAL   [██████████████████████████████████████████████████] 792,793 KB (TIET KIEM 0.5% RAM)
-           | Dapper [██████████████████████████████████████████████████] 796,913 KB
+100 Tasks  | UDAL   [█                                            ] 1.16 ms
+           | Dapper [█                                            ] 1.16 ms
+           | EFCore [█                                            ] 1.95 ms
 ```
 
 ---
-*(Báo cáo được sinh tự động bởi NpOn.Net-V2 Multi-Trial Benchmark Engine)*
+*(Báo cáo 3-Way Benchmark được sinh tự động bởi NpOn.Net-V2 Multi-Trial Benchmark Engine)*

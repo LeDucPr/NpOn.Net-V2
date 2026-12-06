@@ -19,6 +19,7 @@ public class ElasticSearchDriver : NpOnDbDriver
 
     // Valid if we instantiated client since Elastic pooling is internal
     public override bool IsValidSession => _client != null;
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
 
     public ElasticSearchDriver(INpOnConnectOption option) : base(option)
     {
@@ -39,6 +40,8 @@ public class ElasticSearchDriver : NpOnDbDriver
             .Select(u => new Uri(u))
             .ToArray();
 
+        if (uris.Length == 0) return;
+
         ElasticsearchClientSettings settings;
         if (uris.Length > 1)
         {
@@ -50,14 +53,19 @@ public class ElasticSearchDriver : NpOnDbDriver
 
         // Apply credentials if any from Option or connection string logic here.
         // We assume standard setup for now.
-        _client = new ElasticsearchClient(settings);
+        var client = new ElasticsearchClient(settings);
 
         try
         {
-            var ping = await _client.PingAsync(cancellationToken);
+            var ping = await client.PingAsync(cancellationToken).ConfigureAwait(false);
             if (ping.IsValidResponse)
             {
                 Name = "ElasticSearch Pool";
+                _client = client;
+            }
+            else
+            {
+                _client = null;
             }
         }
         catch
@@ -68,7 +76,7 @@ public class ElasticSearchDriver : NpOnDbDriver
 
     public override Task DisconnectAsync()
     {
-        _client = null; // ElasticsearchClient internally manages connection pool. Dropping reference.
+        Interlocked.Exchange(ref _client, null); // ElasticsearchClient internally manages connection pool. Dropping reference.
         return Task.CompletedTask;
     }
 

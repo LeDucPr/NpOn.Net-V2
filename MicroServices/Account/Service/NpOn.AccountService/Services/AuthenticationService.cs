@@ -60,8 +60,14 @@ public class AuthenticationService(
                 if (existAccounts.Any(x => x.UserName == command.UserName))
                     response.SetFail("UserName is Existed");
                 if (existAccounts.Any(x => x.Email == command.Email))
-                    response.SetFail("UserName is Existed");
+                    response.SetFail("Email is Existed");
                 return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(command.Password) &&
+                !command.Password.StartsWith(PasswordSecurityMode.CurrentFormatPrefix, StringComparison.Ordinal))
+            {
+                command.Password = PasswordSecurityMode.HashPassword(command.Password);
             }
 
             Contracts.NpOn.AccountServiceDomain.Domains.Account account =
@@ -72,21 +78,24 @@ public class AuthenticationService(
                 return;
             }
 
-            CommonResponse<AccountLoginRModel> loginResponse = await Login(new AccountLoginQuery
-            {
-                UserName = command.UserName,
-                Password = command.Password,
-                AuthType = command.AuthType,
-                ClientId = command.ClientId,
-            });
-
-            if (!loginResponse.Status)
+            List<AccountRModel>? createdAccounts =
+                await authenticationStorageAdapter.AccountGetByNumberPhoneOrEmailOrUsername(
+                    command.PhoneNumber, command.Email, command.UserName);
+            AccountRModel? createdAccount = createdAccounts?.FirstOrDefault(x =>
+                string.Equals(x.UserName, command.UserName, StringComparison.Ordinal));
+            if (createdAccount == null)
             {
                 response.SetFail("Save Account Login fail after create account");
                 return;
             }
 
-            response.Data = loginResponse.Data;
+            AccountLoginRModel accountLoginRModel = CreateToken(createdAccount, command.AuthType);
+            rabbitMqProducer.AddEvent(new RabbitMqEvent<AccountSaveLoginEvent>()
+            {
+                MessageContent = accountLoginRModel.ToLoginEvent()
+            });
+
+            response.Data = accountLoginRModel;
             response.SetSuccess();
         });
     }
@@ -146,35 +155,7 @@ public class AuthenticationService(
                 return;
             }
 
-            // await pipelineScope.Next(
-            //     new NpOnServiceTransactionPipeline().Register(
-            //         Login(new AccountLoginQuery
-            //         {
-            //             UserName = "KhaBanh",
-            //             Password = "jyGimGTAj2niJMgxijU7x7iR1RA=",
-            //             AuthType = EAuthentication.WebApp,
-            //             ClientId = "WEB_TEST_C"
-            //         }).ContinueWith(t => t.Result.Status) // giữ Task<bool>
-            //     )
-            // );
-            // hoặc 
-            await pipelineScope.Next(
-                new NpOnServiceTransactionPipeline().Register(
-                    Task.Run(async () =>
-                    {
-                        var resp = await Login(new AccountLoginQuery
-                        {
-                            UserName = "KhaBanh",
-                            Password = "jyGimGTAj2niJMgxijU7x7iR1RA=",
-                            AuthType = EAuthentication.WebApp,
-                            ClientId = "WEB_TEST_C"
-                        });
-                        return resp.Status;
-                    })
-                )
-            );
             await pipelineScope.Next(null);
-
 
             response.Data = true;
             response.SetSuccess();
@@ -193,6 +174,12 @@ public class AuthenticationService(
                 response.SetFail("Account not found");
                 response.Data = false;
                 return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(command.NewPassword) &&
+                !command.NewPassword.StartsWith(PasswordSecurityMode.CurrentFormatPrefix, StringComparison.Ordinal))
+            {
+                command.NewPassword = PasswordSecurityMode.HashPassword(command.NewPassword);
             }
 
             Contracts.NpOn.AccountServiceDomain.Domains.Account accountChangeStatus =
@@ -216,10 +203,29 @@ public class AuthenticationService(
     {
         return await CommonProcess<AccountLoginRModel>(async (response) =>
         {
-            AccountRModel? accountRModel =
-                await authenticationStorageAdapter.AccountGetByUsernameAndPassword(
-                    query.UserName.AsDefaultString(), query.Password.AsDefaultString());
-            if (accountRModel == null || accountRModel.Status != EAccountStatus.Active)
+            string phoneNumber = query.PhoneNumber.AsDefaultString();
+            string email = query.Email.AsDefaultString();
+            string userName = query.UserName.AsDefaultString();
+            string inputPassword = query.Password.AsDefaultString();
+
+            List<AccountRModel>? matchedAccounts =
+                await authenticationStorageAdapter.AccountGetByNumberPhoneOrEmailOrUsername(
+                    phoneNumber, email, userName);
+
+            AccountRModel? accountRModel = matchedAccounts?.FirstOrDefault(a =>
+                (!string.IsNullOrWhiteSpace(userName) && string.Equals(a.UserName, userName, StringComparison.Ordinal)) ||
+                (!string.IsNullOrWhiteSpace(email) && string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(phoneNumber) && string.Equals(a.PhoneNumber, phoneNumber, StringComparison.Ordinal)));
+
+            if (accountRModel == null && !string.IsNullOrWhiteSpace(userName))
+            {
+                accountRModel = await authenticationStorageAdapter.AccountGetByUsernameAndPassword(
+                    userName, inputPassword);
+            }
+
+            if (accountRModel == null ||
+                accountRModel.Status != EAccountStatus.Active ||
+                !PasswordSecurityMode.VerifyPassword(inputPassword, accountRModel.Password, ContextServiceCode.DefaultSaltPassword))
             {
                 response.SetFail("Account not found");
                 return;

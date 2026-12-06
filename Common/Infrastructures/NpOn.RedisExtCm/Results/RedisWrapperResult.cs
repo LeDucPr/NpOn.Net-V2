@@ -52,7 +52,8 @@ public class RedisValueWrapper : NpOnWrapperResult<RedisValueContainer, IReadOnl
     protected override IReadOnlyDictionary<string, INpOnCell> CreateResult()
     {
         var valueToUse = Parent.IsSingle ? Parent.SingleValue : (Parent.Values?.FirstOrDefault() ?? RedisValue.Null);
-        var cell = new NpOnCell<string?>(valueToUse.ToString(), System.Data.DbType.String, "redis:string");
+        var cellValue = valueToUse.HasValue ? valueToUse.ToString() : null;
+        var cell = new NpOnCell<string?>(cellValue, System.Data.DbType.String, "redis:string");
         return new Dictionary<string, INpOnCell> { { "value", cell } };
     }
 
@@ -64,9 +65,7 @@ public class RedisValueWrapper : NpOnWrapperResult<RedisValueContainer, IReadOnl
         var valueToUse = Parent.IsSingle ? Parent.SingleValue : (Parent.Values?.FirstOrDefault() ?? RedisValue.Null);
         if (!valueToUse.HasValue) return default;
 
-        // A simple conversion for basic types, assuming JSON for complex types.
-        // This can be expanded based on RedisUtils or other helpers.
-        return (T)Convert.ChangeType(valueToUse, typeof(T));
+        return valueToUse.As<T>();
     }
 
     /// <summary>
@@ -79,11 +78,7 @@ public class RedisValueWrapper : NpOnWrapperResult<RedisValueContainer, IReadOnl
             return Parent.SingleValue.HasValue ? new[] { As<T>() } : Array.Empty<T?>();
         }
 
-        return Parent.Values?.Select(v =>
-        {
-            if (!v.HasValue) return default;
-            return (T)Convert.ChangeType(v, typeof(T));
-        }).ToArray();
+        return Parent.Values?.Select(v => v.As<T>()).ToArray();
     }
 
     // INpOnRowWrapper implementation (returns the first value/row)
@@ -92,13 +87,25 @@ public class RedisValueWrapper : NpOnWrapperResult<RedisValueContainer, IReadOnl
         return Result;
     }
 
-    // INpOnTableWrapper implementation (for multiple values)
-    public IReadOnlyDictionary<int, INpOnRowWrapper?> RowWrappers =>
-        Parent.Values?.Select((value, index) => new { value, index })
-            .ToDictionary(
-                item => item.index,
-                item => (INpOnRowWrapper?)new RedisValueWrapper(new RedisValueContainer(item.value))
-            ) ?? new Dictionary<int, INpOnRowWrapper?>();
+    // INpOnTableWrapper implementation (for single or multiple values)
+    public IReadOnlyDictionary<int, INpOnRowWrapper?> RowWrappers
+    {
+        get
+        {
+            if (Parent.IsSingle)
+            {
+                return Parent.SingleValue.HasValue
+                    ? new Dictionary<int, INpOnRowWrapper?> { { 0, this } }
+                    : new Dictionary<int, INpOnRowWrapper?>();
+            }
+
+            return Parent.Values?.Select((value, index) => new { value, index })
+                .ToDictionary(
+                    item => item.index,
+                    item => (INpOnRowWrapper?)new RedisValueWrapper(new RedisValueContainer(item.value))
+                ) ?? new Dictionary<int, INpOnRowWrapper?>();
+        }
+    }
 
     public INpOnCollectionWrapper CollectionWrappers =>
         throw new NotImplementedException("Collection wrapper is not supported for a simple list of Redis values.");
@@ -123,10 +130,13 @@ public class RedisHashWrapper : NpOnWrapperResult<HashEntry[], IReadOnlyDictiona
 
     protected override IReadOnlyDictionary<string, INpOnCell> CreateResult()
     {
-        return Parent.ToDictionary(
-            entry => entry.Name.ToString(),
-            entry => (INpOnCell)new NpOnCell<string?>(entry.Value.ToString(), System.Data.DbType.String, "redis:string")
-        );
+        var dict = new Dictionary<string, INpOnCell>(Parent.Length);
+        foreach (var entry in Parent)
+        {
+            var val = entry.Value.HasValue ? entry.Value.ToString() : null;
+            dict[entry.Name.ToString()] = new NpOnCell<string?>(val, System.Data.DbType.String, "redis:string");
+        }
+        return dict;
     }
 
     public IReadOnlyDictionary<int, INpOnRowWrapper?> RowWrappers =>
@@ -159,10 +169,13 @@ public class RedisHashFieldCollection : IReadOnlyDictionary<string, INpOnCell>, 
             return;
         }
 
-        _fields = hashEntries.ToDictionary(
-            entry => entry.Name.ToString(),
-            entry => (INpOnCell)new NpOnCell<string?>(entry.Value.ToString(), System.Data.DbType.String, "redis:string")
-        );
+        var fields = new Dictionary<string, INpOnCell>(hashEntries.Length);
+        foreach (var entry in hashEntries)
+        {
+            var val = entry.Value.HasValue ? entry.Value.ToString() : null;
+            fields[entry.Name.ToString()] = new NpOnCell<string?>(val, System.Data.DbType.String, "redis:string");
+        }
+        _fields = fields;
     }
 
     // IReadOnlyDictionary implementation

@@ -1,3 +1,5 @@
+using System.Data.Common;
+using System.Net.Sockets;
 using Common.Extensions.NpOn.BaseDbFactory.FactoryResults;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
@@ -14,16 +16,17 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
     protected EDb DbType;
     private readonly ILogger? _logger;
 
-    // Retry configuration when acquiring a connection from the pool (i.e. we don't have one yet).
-    private static readonly TimeSpan InitialRetryDelay = TimeSpan.FromMilliseconds(50);
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMilliseconds(1000);
-    private const double RetryBackoffMultiplier = 1.5;
+    // Acquire retry configuration: attempt 1 retries immediately (0 ms) for instant zombie socket recovery;
+    // subsequent consecutive failures apply short exponential backoff (25ms -> 50ms -> 100ms -> ... -> 500ms).
+    private static readonly TimeSpan InitialAcquireRetryDelay = TimeSpan.FromMilliseconds(25);
+    private static readonly TimeSpan MaxAcquireRetryDelay = TimeSpan.FromMilliseconds(500);
+    private const double RetryBackoffMultiplier = 2.0;
+    private const int FirstAttempt = 1;
+    private const long MinAcquireTimeoutSeconds = 1;
+    private const int SingleCharAdvance = 1;
+    private const int TwoCharAdvance = 2;
 
-    // Retry configuration for a connection that dies WHILE a command is executing. This is a
-    // DIFFERENT concern from the acquisition retry above - see the XML doc on
-    // ExecuteWithConnectionAsync for the full distinction between the two failure domains.
-    // 1 initial attempt + 1 retry. Kept small on purpose: retrying a write is "at-least-once", not
-    // "exactly-once" (see the note in the XML doc below), so this should not be bumped up casually.
+    // Execution retry budget for read-only / idempotent commands when a connection dies mid-flight.
     private const int MaxExecutionRetryAttempts = 3;
 
     public EDb GetDbType() => DbType;
@@ -45,60 +48,171 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
     public string? FactoryOptionCode => Factory?.DriverOptionKey;
 
     /// <summary>
-    /// Generic function: acquires a connection from the pool, executes an action, and ALWAYS returns the connection to the pool.
-    ///
-    /// Fixed critical bugs from the original version:
-    ///  1) "return connection;" in the middle of the acquire loop returned the wrong type (NpOnDbConnection instead of
-    ///     TResult) -> would not compile. If forced to run, action() (the actual SQL command)
-    ///     WOULD NEVER be called, because the code returned early before reaching the action() call.
-    ///  2) Factory.ReleaseConnection() was in unreachable dead code below the "while (true)" loop
-    ///     -> connections acquired were NEVER returned to the pool. After `connectionNumber` calls,
-    ///     SemaphoreSlim would completely run out of permits -> all subsequent requests would hang/timeout
-    ///     indefinitely even if the DB was healthy (connection leak).
-    ///  3) Only caught DbException when retrying to acquire a connection -> other transient errors thrown from lower layers
-    ///     (TimeoutException, InvalidOperationException due to zombie connection) would break the retry loop
-    ///     instead of allowing further retries.
-    ///
-    /// Also implements EXECUTION-LEVEL failure classification, which is a different problem from
-    /// acquiring a connection in the first place (that part is entirely handled inside
-    /// AcquireConnectionAsync, using the pool's SemaphoreSlim). Once we already HOLD a connection and
-    /// call action() on it, a failure can mean one of two very different things, and treating them
-    /// the same way is wrong:
-    ///
-    ///  A) The connection is still alive (connection.Driver.IsValidSession == true) but the command
-    ///     itself failed - bad SQL, a constraint violation, wrong parameters, a business-rule
-    ///     exception thrown by the driver, etc. This is "you wrote a bad query" - retrying it against
-    ///     a new connection will just fail again with the exact same error, so it is thrown
-    ///     immediately, with no retry.
-    ///
-    ///  B) The connection DIED while action() was running (network drop, DB restart/failover, "server
-    ///     closed the connection unexpectedly", the session being killed by the DB, ...). This is a
-    ///     genuine transient/system-level failure that has nothing to do with whether the query itself
-    ///     was correct, so the whole action is retried against a brand-new connection, up to
-    ///     MaxExecutionRetryAttempts times.
-    ///
-    ///  A failure is only classified as case (B) - and therefore retried - when BOTH of these are true:
-    ///    - the exception is a System.Data.Common.DbException (a DB-layer failure, not an application
-    ///      bug such as a NullReferenceException in the caller's command-building code - those must
-    ///      never be retried, since retrying application bugs is pointless and, for a write, can cause
-    ///      duplicate side effects), AND
-    ///    - connection.Driver.IsValidSession is now false (the connection genuinely died - this is not
-    ///      just a query returning an error while the session stays healthy, and it is not just a
-    ///      command timing out on an otherwise-healthy session, which is intentionally treated as
-    ///      case (A) since retrying an already slow/overloaded query is not obviously safe).
-    ///
-    ///  NOTE on write safety: because we cannot know for certain whether a write command had already
-    ///  been applied on the server before the connection dropped (the ack could have been lost after a
-    ///  successful commit), retrying here is inherently "at-least-once", not "exactly-once". Keeping
-    ///  MaxExecutionRetryAttempts small (default: 1 retry) and making writes idempotent where possible
-    ///  (e.g. via a natural key / upsert) is the safest way to rely on this.
+    /// Determines whether the leading trimmed SQL/NoSQL keyword of <paramref name="commandText"/> indicates
+    /// a read-only or idempotent command that is safe to retry immediately on mid-flight connection drop.
+    /// Non-idempotent writes (INSERT/UPDATE/DELETE/MERGE/DROP/ALTER/CREATE/TRUNCATE) return <c>false</c>.
+    /// </summary>
+    public static bool IsLikelyReadOrIdempotentSql(string? commandText)
+    {
+        if (string.IsNullOrWhiteSpace(commandText))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = SkipLeadingWhitespaceAndComments(commandText.AsSpan());
+        if (span.IsEmpty)
+        {
+            return false;
+        }
+
+        int keywordLength = 0;
+        while (keywordLength < span.Length && (char.IsLetterOrDigit(span[keywordLength]) || span[keywordLength] == '_'))
+        {
+            keywordLength++;
+        }
+
+        if (keywordLength == 0)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> keyword = span[..keywordLength];
+        return keyword.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("WITH", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("SHOW", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("EXPLAIN", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("DESCRIBE", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("DESC", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("PRAGMA", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("MATCH", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("GET", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("PING", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("EXISTS", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("FIND", StringComparison.OrdinalIgnoreCase)
+               || keyword.Equals("COUNT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static ReadOnlySpan<char> SkipLeadingWhitespaceAndComments(ReadOnlySpan<char> span)
+    {
+        while (!span.IsEmpty)
+        {
+            span = span.TrimStart();
+            if (span.IsEmpty)
+            {
+                return span;
+            }
+
+            // Single-line SQL comment: -- ... \n
+            if (span.Length >= TwoCharAdvance && span[0] == '-' && span[1] == '-')
+            {
+                int newlineIndex = span.IndexOf('\n');
+                if (newlineIndex < 0)
+                {
+                    return ReadOnlySpan<char>.Empty;
+                }
+
+                span = span[(newlineIndex + SingleCharAdvance)..];
+                continue;
+            }
+
+            // Block SQL comment: /* ... */
+            if (span.Length >= TwoCharAdvance && span[0] == '/' && span[1] == '*')
+            {
+                int endIndex = span[TwoCharAdvance..].IndexOf("*/", StringComparison.Ordinal);
+                if (endIndex < 0)
+                {
+                    return ReadOnlySpan<char>.Empty;
+                }
+
+                span = span[(TwoCharAdvance + endIndex + TwoCharAdvance)..];
+                continue;
+            }
+
+            // Optional leading opening parenthesis, e.g. (SELECT ...)
+            if (span[0] == '(')
+            {
+                span = span[SingleCharAdvance..];
+                continue;
+            }
+
+            break;
+        }
+
+        return span;
+    }
+
+    private static bool IsLikelyReadOrIdempotentCommand(IBaseNpOnDbCommand? dbCommand, bool defaultWhenNoCommandText)
+    {
+        if (dbCommand is INpOnDbCommand sqlCommand)
+        {
+            return IsLikelyReadOrIdempotentSql(sqlCommand.CommandText);
+        }
+
+        if (dbCommand is INpOnDbExecFuncCommand)
+        {
+            return false;
+        }
+
+        return defaultWhenNoCommandText;
+    }
+
+    private static bool IsConnectionDropOrTransientException(Exception ex, bool isValidSession)
+    {
+        if (ex is DbException dbEx)
+        {
+            return !isValidSession || dbEx.IsTransient;
+        }
+
+        if (ex is IOException or SocketException or EndOfStreamException or TimeoutException)
+        {
+            return true;
+        }
+
+        if (ex is InvalidOperationException && !isValidSession)
+        {
+            return true;
+        }
+
+        Exception? inner = ex.InnerException;
+        while (inner != null)
+        {
+            if (inner is IOException or SocketException or EndOfStreamException or TimeoutException)
+            {
+                return true;
+            }
+
+            if (inner is DbException innerDbEx && (!isValidSession || innerDbEx.IsTransient))
+            {
+                return true;
+            }
+
+            inner = inner.InnerException;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Acquires a connection from the pool, executes an action, and ALWAYS releases the connection asynchronously.
+    /// Defaults to read-only/idempotent retry semantics for backward compatibility.
+    /// </summary>
+    protected Task<TResult?> ExecuteWithConnectionAsync<TResult>(
+        Func<NpOnDbConnection, Task<TResult>> action) where TResult : class
+        => ExecuteWithConnectionAsync(action, isReadOnlyOrIdempotent: true);
+
+    /// <summary>
+    /// Acquires a connection from the pool, executes an action, and ALWAYS releases the connection asynchronously.
+    /// Implements fast Gateway Zombie Recovery (0 ms immediate retry on attempt 1) for read-only/idempotent commands
+    /// while protecting non-idempotent writes from blind mid-flight retries.
     /// </summary>
     protected async Task<TResult?> ExecuteWithConnectionAsync<TResult>(
-        Func<NpOnDbConnection, Task<TResult>> action) where TResult : class
+        Func<NpOnDbConnection, Task<TResult>> action,
+        bool isReadOnlyOrIdempotent) where TResult : class
     {
         var factory = Factory ?? throw new InvalidOperationException("Database Factory has not been initialized.");
 
-        for (int attempt = 1; attempt <= MaxExecutionRetryAttempts; attempt++)
+        for (int attempt = FirstAttempt; attempt <= MaxExecutionRetryAttempts; attempt++)
         {
             var connection = await AcquireConnectionAsync(factory).ConfigureAwait(false);
 
@@ -108,75 +222,72 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
             }
             catch (Exception ex)
             {
-                // Case (B) from the summary above: the connection genuinely died mid-execution or experienced a transient DB failure.
-                bool isSystemLevelFailure = (ex is System.Data.Common.DbException dbEx && (!connection.Driver.IsValidSession || dbEx.IsTransient))
-                    || ex is TimeoutException
-                    || (ex is InvalidOperationException && !connection.Driver.IsValidSession);
-                bool canRetry = isSystemLevelFailure && attempt < MaxExecutionRetryAttempts;
+                bool isSystemLevelFailure = IsConnectionDropOrTransientException(ex, connection.Driver.IsValidSession);
+                bool canRetry = isReadOnlyOrIdempotent
+                                && isSystemLevelFailure
+                                && attempt < MaxExecutionRetryAttempts;
 
                 if (!canRetry)
                 {
-                    // Either case (A) - the connection is fine, this is a real query error, retrying
-                    // would just reproduce the same failure - or we already used up our retry budget.
                     _logger?.LogError(ex, isSystemLevelFailure
-                        ? "BaseDbFactoryWrapper: Connection died mid-execution and retry attempts are exhausted."
+                        ? (isReadOnlyOrIdempotent
+                            ? "BaseDbFactoryWrapper: Connection died mid-execution and retry attempts are exhausted."
+                            : "BaseDbFactoryWrapper: Connection died mid-execution during non-idempotent write; skipping blind retry.")
                         : "BaseDbFactoryWrapper: Error executing DB command.");
                     throw;
                 }
 
+                // Immediate 0 ms retry on attempt 1 (and subsequent allowed read retries) with a fresh connection.
                 _logger?.LogWarning(ex,
-                    $"BaseDbFactoryWrapper: Connection died mid-execution (attempt {attempt}/{MaxExecutionRetryAttempts}), retrying with a fresh connection...");
+                    "BaseDbFactoryWrapper: Connection died mid-execution (attempt {Attempt}/{MaxAttempts}), retrying immediately with a fresh connection...",
+                    attempt, MaxExecutionRetryAttempts);
             }
             finally
             {
-                // ALWAYS return the connection to the pool, whether action() succeeded, failed with a
-                // query error, or died mid-execution. A dead connection pushed back here is lazily
-                // validated and self-healed by GetConnectionAsync() on the next acquisition (see
-                // BaseDbDriverFactory), so the retry attempt above is guaranteed to get a different,
-                // healthy connection rather than being handed this exact same broken one again.
-                factory.ReleaseConnection(connection);
+                await factory.ReleaseConnectionAsync(connection).ConfigureAwait(false);
             }
         }
 
-        // Unreachable in practice - the loop above always either returns a result or throws - kept
-        // only to satisfy the compiler, since it cannot prove that from a bounded "for" loop.
         throw new InvalidOperationException("BaseDbFactoryWrapper: Unexpected retry loop exit.");
     }
 
     /// <summary>
-    /// Loop to acquire a connection from the Factory, retrying with exponential backoff for up to
-    /// factory.ConnectionTimeoutSessions() seconds. Retains the spirit of the original ("removed
-    /// redundant polling because Factory's SemaphoreSlim automatically waits with timeout") but fixed
-    /// it to actually compile and correctly retry when the Factory returns null or throws a transient
-    /// exception.
-    ///
-    /// This only handles NOT HAVING a connection yet (pool exhausted / DB temporarily unreachable). It
-    /// is a different concern from a connection dying AFTER it was successfully acquired and handed to
-    /// action() - that case is handled by the retry loop in ExecuteWithConnectionAsync above.
+    /// Acquires a connection from the factory using native cancellation waiting (<see cref="CancellationToken"/>).
+    /// Retries immediately (0 ms delay) on the first transient failure, then applies short exponential backoff
+    /// (25ms -> 50ms -> ... -> 500ms) on subsequent consecutive failures.
     /// </summary>
     private async Task<NpOnDbConnection> AcquireConnectionAsync(IDbDriverFactory factory)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(factory.ConnectionTimeoutSessions()));
-        var retryDelay = InitialRetryDelay;
+        long timeoutSeconds = Math.Max(MinAcquireTimeoutSeconds, factory.ConnectionTimeoutSessions());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        var retryDelay = InitialAcquireRetryDelay;
+        int attempt = 0;
 
         while (true)
         {
+            attempt++;
             try
             {
-                var connection = await factory.GetConnectionAsync().ConfigureAwait(false);
+                var connection = await factory.GetConnectionAsync(cts.Token).ConfigureAwait(false);
                 if (connection != null)
-                    return connection; // Got a connection -> return / break immediately.
+                {
+                    return connection;
+                }
             }
-            // Catch a broad set of transient exceptions when acquiring a connection (not just
-            // DbException), because reopening a zombie connection can throw TimeoutException /
-            // InvalidOperationException / ObjectDisposedException (e.g. when the pool is being Reset()
-            // concurrently).
-            catch (Exception ex) when (ex is System.Data.Common.DbException
+            catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
+            {
+                _logger?.LogWarning(ex, "Timeout while waiting to acquire DbConnection from pool.");
+                throw new TimeoutException("Timeout when trying to acquire a DB connection from the pool.", ex);
+            }
+            catch (Exception ex) when (ex is DbException
+                                           or IOException
+                                           or SocketException
+                                           or EndOfStreamException
                                            or TimeoutException
                                            or InvalidOperationException
                                            or ObjectDisposedException)
             {
-                _logger?.LogDebug(ex, "DBConnection errored, prepare to retry...");
+                _logger?.LogDebug(ex, "DBConnection acquisition failed on attempt {Attempt}, preparing retry...", attempt);
             }
 
             if (cts.IsCancellationRequested)
@@ -185,36 +296,45 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
                 throw new TimeoutException("Timeout when trying to acquire a DB connection from the pool.");
             }
 
+            // Attempt 1 transient failure: retry immediately (0 ms delay) to recover from zombie/stale gateway sockets.
+            if (attempt == FirstAttempt)
+            {
+                continue;
+            }
+
             try
             {
                 await Task.Delay(retryDelay, cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException ex)
             {
-                _logger?.LogError(ex, "BaseDbFactoryWrapper: Error executing DB command.");
-                throw new TimeoutException("Timeout when trying to acquire a DB connection from the pool.");
+                _logger?.LogError(ex, "BaseDbFactoryWrapper: Timeout while backing off for DB connection.");
+                throw new TimeoutException("Timeout when trying to acquire a DB connection from the pool.", ex);
             }
 
-            // Exponential backoff (x1.5 each time, max 4s): the first retry is very fast (500ms) to avoid
-            // slowing down requests when the pool is only momentarily busy, but if the DB truly
-            // experiences a prolonged issue, the wait time gradually increases to avoid adding more
-            // pressure to a failing system.
             retryDelay = TimeSpan.FromMilliseconds(
-                Math.Min(retryDelay.TotalMilliseconds * RetryBackoffMultiplier, MaxRetryDelay.TotalMilliseconds));
+                Math.Min(retryDelay.TotalMilliseconds * RetryBackoffMultiplier, MaxAcquireRetryDelay.TotalMilliseconds));
         }
     }
 
     public async Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
     {
-        return await ExecuteWithConnectionAsync(connection => connection.Driver.Execute(dbCommand));
+        bool isReadOnlyOrIdempotent = IsLikelyReadOrIdempotentCommand(dbCommand, defaultWhenNoCommandText: false);
+        return await ExecuteWithConnectionAsync(
+            connection => connection.Driver.Execute(dbCommand),
+            isReadOnlyOrIdempotent).ConfigureAwait(false);
     }
 
     public async Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class
     {
-        return await ExecuteWithConnectionAsync(connection => connection.Driver.QueryAsync<T>(dbCommand)).ConfigureAwait(false) ?? new List<T>(0);
+        bool isReadOnlyOrIdempotent = IsLikelyReadOrIdempotentCommand(dbCommand, defaultWhenNoCommandText: true);
+        return await ExecuteWithConnectionAsync(
+            connection => connection.Driver.QueryAsync<T>(dbCommand),
+            isReadOnlyOrIdempotent).ConfigureAwait(false) ?? new List<T>(0);
     }
 
-    public async Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null) where T : class
+    public async Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null)
+        where T : class
     {
         INpOnDbCommand command = new NpOnDbCommand(DbType, queryString, parameters ?? []);
         return await QueryAsync<T>(command).ConfigureAwait(false);
@@ -222,11 +342,12 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
 
     public async Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters)
     {
+        bool isReadOnlyOrIdempotent = IsLikelyReadOrIdempotentSql(queryString);
         return await ExecuteWithConnectionAsync(connection =>
         {
             INpOnDbCommand command = new NpOnDbCommand(DbType, queryString, parameters);
             return connection.Driver.Execute(command);
-        });
+        }, isReadOnlyOrIdempotent).ConfigureAwait(false);
     }
 
     public async Task<INpOnWrapperResult?> ExecuteFuncParams(string funcName, List<INpOnDbCommandParam>? parameters)
@@ -235,12 +356,14 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
         {
             INpOnDbExecFuncCommand execFuncCommand = new NpOnDbExecFuncCommand(DbType, funcName, parameters);
             return connection.Driver.Execute(execFuncCommand);
-        });
+        }, isReadOnlyOrIdempotent: false).ConfigureAwait(false);
     }
 
     public async Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(
         IEnumerable<IBaseNpOnDbCommand> commands)
     {
-        return await ExecuteWithConnectionAsync(connection => connection.Driver.ExecuteWithTransaction(commands));
+        return await ExecuteWithConnectionAsync(
+            connection => connection.Driver.ExecuteWithTransaction(commands),
+            isReadOnlyOrIdempotent: false).ConfigureAwait(false);
     }
 }

@@ -23,7 +23,7 @@ public class ZeroMqDriverFactory : BaseDbDriverFactory
             throw new ArgumentException("Invalid options for ZeroMQ. Expected ZeroMqConnectOption.",
                 nameof(option));
 
-        INpOnDbDriver driver = new ZeroMqDriver(zeroMqOptions);
+        INpOnDbDriver driver = new ZeroMqDriver(zeroMqOptions, zeroMqOptions.PoolStore);
         return new NpOnDbConnection<ZeroMqDriver>(driver);
     }
 }

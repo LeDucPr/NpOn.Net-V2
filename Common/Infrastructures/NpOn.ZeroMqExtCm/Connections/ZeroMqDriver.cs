@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Text;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectCachings;
@@ -9,7 +9,6 @@ using Common.Extensions.NpOn.ICommonDb.DbResults;
 using Common.Extensions.NpOn.ICommonDb.Transactions;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.Commands;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.Results;
-using Common.Infrastructures.NpOn.ZeroMqExtCm.TwoWay;
 using NetMQ;
 using NetMQ.Sockets;
 
@@ -17,16 +16,25 @@ namespace Common.Infrastructures.NpOn.ZeroMqExtCm.Connections;
 
 public class ZeroMqDriver : NpOnDbDriver
 {
-    private DealerSocket? _dealerSocket;
+    private const byte FrameFlagRequest = 0;
+    private const byte FrameFlagReply = 1;
+    private const byte FrameFlagReplyError = 2;
+    private const int DefaultHighWatermark = 10_000;
+    private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(5);
+
+    private NetMQSocket? _socket;
     private NetMQPoller? _poller;
     private NetMQQueue<NetMQMessage>? _sendQueue;
+    private bool _isServerMode;
+    private volatile bool _isConnected;
 
     protected readonly IObjectPool<ZeroMqResultSetWrapper>? ResultSetPool;
 
     public override string Name { get; set; } = "NpOn-V2.ZeroMqDriver";
-    public override string Version { get; set; } = "1.0";
+    public override string Version { get; set; } = "4.0.4.2";
 
-    public override bool IsValidSession => _dealerSocket != null && _dealerSocket.Options.Linger.TotalMilliseconds >= 0;
+    // Strict NetMQ thread-affinity: never read socket.Options cross-thread.
+    public override bool IsValidSession => _isConnected;
 
     private readonly WrapperCacheStore<string, Func<string, Task<string>>> _callbacks = new();
     private readonly WrapperCacheStore<string, TaskCompletionSource<INpOnWrapperResult>> _pendingRequests = new();
@@ -41,20 +49,30 @@ public class ZeroMqDriver : NpOnDbDriver
 
     public override async Task ConnectAsync(CancellationToken cancellationToken)
     {
-        if (IsValidSession) return;
+        if (_isConnected) return;
 
-        await DisconnectAsync();
+        await DisconnectAsync().ConfigureAwait(false);
 
-        _dealerSocket = new DealerSocket();
-        _dealerSocket.Options.Identity = System.Text.Encoding.UTF8.GetBytes(Guid.NewGuid().ToString());
+        _isServerMode = Option is ZeroMqConnectOption zOpt && zOpt.IsServerMode;
+        string identityId = Guid.NewGuid().ToString("N");
+
+        _socket = _isServerMode ? new RouterSocket() : new DealerSocket();
+        _socket.Options.Linger = TimeSpan.Zero;
+        _socket.Options.SendHighWatermark = DefaultHighWatermark;
+        _socket.Options.ReceiveHighWatermark = DefaultHighWatermark;
+
+        if (!_isServerMode)
+        {
+            _socket.Options.Identity = Encoding.UTF8.GetBytes(identityId);
+        }
 
         _sendQueue = new NetMQQueue<NetMQMessage>();
-        _poller = new NetMQPoller { _dealerSocket, _sendQueue };
+        _poller = new NetMQPoller { _socket, _sendQueue };
 
-        _dealerSocket.ReceiveReady += OnReceiveReady;
+        _socket.ReceiveReady += OnReceiveReady;
         _sendQueue.ReceiveReady += OnSendReady;
 
-        int retryCount = 3;
+        const int retryCount = 3;
         Exception? lastException = null;
 
         for (int i = 0; i < retryCount; i++)
@@ -63,10 +81,10 @@ public class ZeroMqDriver : NpOnDbDriver
             {
                 if (Option.ConnectionString != null)
                 {
-                    if (Option is ZeroMqConnectOption zOpt && zOpt.IsServerMode)
-                        _dealerSocket.Bind(Option.ConnectionString);
+                    if (_isServerMode)
+                        _socket.Bind(Option.ConnectionString);
                     else
-                        _dealerSocket.Connect(Option.ConnectionString);
+                        _socket.Connect(Option.ConnectionString);
                 }
 
                 lastException = null;
@@ -75,24 +93,50 @@ public class ZeroMqDriver : NpOnDbDriver
             catch (Exception ex)
             {
                 lastException = ex;
-                var delay = TimeSpan.FromSeconds(Math.Pow(2, i + 1));
-                // Console.WriteLine(
-                //     $"[ZeroMqDriver] Connection attempt {i + 1} failed. Retrying in {delay}. Error: {ex.Message}");
-                await Task.Delay(delay, cancellationToken);
+                if (i < retryCount - 1)
+                {
+                    var delay = TimeSpan.FromSeconds(Math.Pow(2, i + 1));
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
 
         if (lastException != null)
         {
-            // Console.WriteLine($"[ZeroMqDriver] Failed to connect to ZeroMQ after {retryCount} attempts.");
-            await DisconnectAsync();
+            await DisconnectAsync().ConfigureAwait(false);
             throw lastException;
         }
 
-        Version = "4.0.1.13";
-        Name = _dealerSocket.Options.Identity.ToString() ?? "ZeroMQ";
+        Version = "4.0.4.2";
+        Name = $"NpOn-V2.ZeroMqDriver.{(_isServerMode ? "Router" : "Dealer")}.{identityId[..8]}";
 
+        _isConnected = true;
         _poller.RunAsync();
+    }
+
+    /// <summary>
+    /// Native multi-frame binary layout (zero double-JSON envelope):
+    /// Dealer (client): [MsgId, Channel, PayloadBytes, Flags]
+    /// Router (server): [ClientIdentity, MsgId, Channel, PayloadBytes, Flags]
+    /// </summary>
+    private static NetMQMessage BuildWireMessage(
+        byte[]? clientIdentity,
+        string msgId,
+        string channel,
+        string? payload,
+        byte flags)
+    {
+        var netMsg = new NetMQMessage(clientIdentity != null ? 5 : 4);
+        if (clientIdentity != null)
+        {
+            netMsg.Append(clientIdentity);
+        }
+
+        netMsg.Append(Encoding.UTF8.GetBytes(msgId));
+        netMsg.Append(Encoding.UTF8.GetBytes(channel));
+        netMsg.Append(string.IsNullOrEmpty(payload) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(payload));
+        netMsg.Append(new[] { flags });
+        return netMsg;
     }
 
     private void OnReceiveReady(object? sender, NetMQSocketEventArgs e)
@@ -100,71 +144,89 @@ public class ZeroMqDriver : NpOnDbDriver
         try
         {
             var msg = e.Socket.ReceiveMultipartMessage();
-            if (msg.FrameCount > 0)
+            int offset = _isServerMode ? 1 : 0;
+            int minFrames = offset + 3; // [Identity?], MsgId, Channel, PayloadBytes, [Flags?]
+            if (msg.FrameCount < minFrames)
+                return;
+
+            byte[]? clientIdentity = _isServerMode ? msg[0].ToByteArray(copy: true) : null;
+            string msgId = msg[offset].ConvertToString(Encoding.UTF8);
+            string channel = msg[offset + 1].ConvertToString(Encoding.UTF8);
+            string payload = msg[offset + 2].ConvertToString(Encoding.UTF8);
+            byte flags = msg.FrameCount > offset + 3 && msg[offset + 3].BufferSize > 0
+                ? msg[offset + 3].Buffer[0]
+                : FrameFlagRequest;
+
+            bool isReply = flags == FrameFlagReply || flags == FrameFlagReplyError;
+            bool isError = flags == FrameFlagReplyError;
+
+            if (isReply)
             {
-                var json = msg.Last.ConvertToString();
-                var zMessage = ZeroMqMessage.FromJson(json);
-
-                if (zMessage.IsReply)
+                if (_pendingRequests.TryRemove(msgId, out var tcs))
                 {
-                    if (_pendingRequests.TryRemove(zMessage.MessageId, out var tcs))
+                    if (isError)
                     {
-                        if (!string.IsNullOrEmpty(zMessage.ErrorMessage))
-                        {
-                            tcs.TrySetResult(CreateFailResult(new Exception(zMessage.ErrorMessage)));
-                        }
-                        else
-                        {
-                            var wrapper = ResultSetPool?.Get() ?? new ZeroMqResultSetWrapper();
-                            if (ResultSetPool != null) wrapper.Reset();
-                            wrapper.Init(zMessage.Payload ?? string.Empty);
-                            if (ResultSetPool != null) wrapper.ReturnToPool = w => ResultSetPool.Return(w);
-                            tcs.TrySetResult(wrapper);
-                        }
+                        tcs.TrySetResult(CreateFailResult(new Exception(payload)));
                     }
-                }
-                else
-                {
-                    if (_callbacks.TryGetValue(zMessage.Channel, out var handler))
+                    else
                     {
-                        Task.Run(async () =>
-                        {
-                            try
-                            {
-                                var responsePayload = await handler(zMessage.Payload ?? string.Empty);
-                                var replyMsg = new ZeroMqMessage
-                                {
-                                    MessageId = zMessage.MessageId,
-                                    Channel = zMessage.Channel,
-                                    Payload = responsePayload,
-                                    IsReply = true
-                                };
-
-                                var netMsg = new NetMQMessage();
-                                netMsg.Append(replyMsg.ToJson());
-                                _sendQueue?.Enqueue(netMsg);
-                            }
-                            catch (Exception ex)
-                            {
-                                var errorMsg = new ZeroMqMessage
-                                {
-                                    MessageId = zMessage.MessageId,
-                                    Channel = zMessage.Channel,
-                                    IsReply = true,
-                                    ErrorMessage = ex.Message
-                                };
-                                var netMsg = new NetMQMessage();
-                                netMsg.Append(errorMsg.ToJson());
-                                _sendQueue?.Enqueue(netMsg);
-                            }
-                        });
+                        var wrapper = ResultSetPool?.Get() ?? new ZeroMqResultSetWrapper();
+                        if (ResultSetPool != null) wrapper.Reset();
+                        wrapper.Init(payload);
+                        if (ResultSetPool != null) wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                        tcs.TrySetResult(wrapper);
                     }
                 }
             }
+            else
+            {
+                if (_callbacks.TryGetValue(channel, out var handler))
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var responsePayload = await handler(payload).ConfigureAwait(false);
+                            var replyNetMsg = BuildWireMessage(
+                                clientIdentity, msgId, channel, responsePayload, FrameFlagReply);
+                            TryEnqueueSend(replyNetMsg);
+                        }
+                        catch (Exception ex)
+                        {
+                            var errorNetMsg = BuildWireMessage(
+                                clientIdentity, msgId, channel, ex.Message, FrameFlagReplyError);
+                            TryEnqueueSend(errorNetMsg);
+                        }
+                    });
+                }
+                else
+                {
+                    var notFoundNetMsg = BuildWireMessage(
+                        clientIdentity, msgId, channel,
+                        $"No ZeroMQ handler registered for channel '{channel}'.",
+                        FrameFlagReplyError);
+                    TryEnqueueSend(notFoundNetMsg);
+                }
+            }
         }
-        catch (Exception ex)
+        catch
         {
-            // Console.WriteLine($"[ZeroMqDriver] Error handling incoming ZeroMQ message: {ex.Message}");
+            // Keep poller thread alive on malformed frame or transient socket error.
+        }
+    }
+
+    private void TryEnqueueSend(NetMQMessage netMsg)
+    {
+        if (!_isConnected)
+            return;
+
+        try
+        {
+            _sendQueue?.Enqueue(netMsg);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Driver is shutting down.
         }
     }
 
@@ -174,35 +236,52 @@ public class ZeroMqDriver : NpOnDbDriver
         {
             while (e.Queue.TryDequeue(out var msg, TimeSpan.Zero))
             {
-                _dealerSocket?.SendMultipartMessage(msg);
+                _socket?.SendMultipartMessage(msg);
             }
         }
-        catch (Exception ex)
+        catch
         {
-            // Console.WriteLine($"[ZeroMqDriver] Error sending ZeroMQ message: {ex.Message}");
+            // Keep poller thread alive on transient send error.
         }
     }
 
-    public override async Task DisconnectAsync()
+    public override Task DisconnectAsync()
     {
+        _isConnected = false;
+
         if (_poller != null)
         {
-            _poller.StopAsync();
-            _poller.Dispose();
+            try
+            {
+                if (_poller.IsRunning)
+                {
+                    // Blocking Stop() guarantees the poller thread has completely exited
+                    // before disposing _poller, _sendQueue, and _socket.
+                    _poller.Stop();
+                }
+            }
+            catch
+            {
+                // Ignore if already stopped.
+            }
+
+            try { _poller.Dispose(); } catch { }
             _poller = null;
         }
 
         if (_sendQueue != null)
         {
-            _sendQueue.Dispose();
+            _sendQueue.ReceiveReady -= OnSendReady;
+            try { _sendQueue.Dispose(); } catch { }
             _sendQueue = null;
         }
 
-        if (_dealerSocket != null)
+        if (_socket != null)
         {
-            _dealerSocket.Close();
-            _dealerSocket.Dispose();
-            _dealerSocket = null;
+            _socket.ReceiveReady -= OnReceiveReady;
+            try { _socket.Close(); } catch { }
+            try { _socket.Dispose(); } catch { }
+            _socket = null;
         }
 
         foreach (var tcs in _pendingRequests.Values)
@@ -212,17 +291,17 @@ public class ZeroMqDriver : NpOnDbDriver
 
         _pendingRequests.Clear();
 
-        await Task.CompletedTask;
+        return Task.CompletedTask;
     }
 
-    protected override async Task<INpOnDbTransaction> CreateTransaction(CancellationToken cancellationToken = default)
+    protected override Task<INpOnDbTransaction> CreateTransaction(CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException("ZeroMQ does not support transactions.");
     }
 
     public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
     {
-        if (!IsValidSession || _sendQueue == null)
+        if (!_isConnected || _sendQueue == null)
             return CreateFailResult(EDbError.Connection);
 
         if (command is ZeroMqCommand zmqCmd && zmqCmd.Callback != null)
@@ -231,22 +310,23 @@ public class ZeroMqDriver : NpOnDbDriver
             return CreateSuccessResult();
         }
 
-        int retryCount = 1;
+        const int retryCount = 1;
         Exception? lastException = null;
 
         for (int i = 0; i < retryCount; i++)
         {
             try
             {
-                return await ExecuteInternal(command);
+                return await ExecuteInternal(command).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is NetMQException or TaskCanceledException or TimeoutException)
             {
                 lastException = ex;
-                var delay = TimeSpan.FromSeconds(Math.Pow(2, i + 1));
-                // Console.WriteLine(
-                //     $"[ZeroMqDriver] Execute attempt {i + 1} failed. Retrying in {delay}. Error: {ex.Message}");
-                await Task.Delay(delay);
+                if (i < retryCount - 1)
+                {
+                    var delay = TimeSpan.FromSeconds(Math.Pow(2, i + 1));
+                    await Task.Delay(delay).ConfigureAwait(false);
+                }
             }
         }
 
@@ -257,53 +337,43 @@ public class ZeroMqDriver : NpOnDbDriver
     {
         if (command is ZeroMqCommand zcmd)
         {
-            var msgId = zcmd.MessageId ?? Guid.NewGuid().ToString();
-            var zMessage = new ZeroMqMessage
-            {
-                MessageId = msgId,
-                Channel = zcmd.CommandText,
-                Payload = zcmd.Payload,
-                IsReply = zcmd.IsReply
-            };
-
-            var netMsg = new NetMQMessage();
-            netMsg.Append(zMessage.ToJson());
+            var msgId = zcmd.MessageId ?? Guid.NewGuid().ToString("N");
+            byte flags = zcmd.IsReply ? FrameFlagReply : FrameFlagRequest;
+            var netMsg = BuildWireMessage(null, msgId, zcmd.CommandText, zcmd.Payload, flags);
 
             if (zcmd.IsReply)
             {
-                _sendQueue!.Enqueue(netMsg);
+                TryEnqueueSend(netMsg);
                 return CreateSuccessResult();
             }
-            else
+
+            var tcs = new TaskCompletionSource<INpOnWrapperResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingRequests[msgId] = tcs;
+
+            TryEnqueueSend(netMsg);
+
+            using var timeoutCts = new CancellationTokenSource(DefaultRequestTimeout);
+            var timeoutTask = Task.Delay(DefaultRequestTimeout, timeoutCts.Token);
+            var completedTask = await Task.WhenAny(tcs.Task, timeoutTask).ConfigureAwait(false);
+
+            if (completedTask == timeoutTask)
             {
-                var tcs = new TaskCompletionSource<INpOnWrapperResult>(TaskCreationOptions
-                    .RunContinuationsAsynchronously);
-                _pendingRequests[msgId] = tcs;
-
-                _sendQueue!.Enqueue(netMsg);
-
-                var timeoutTask = Task.Delay(TimeSpan.FromSeconds(5));
-                var completedTask = await Task.WhenAny(tcs.Task, timeoutTask);
-
-                if (completedTask == timeoutTask)
-                {
-                    _pendingRequests.TryRemove(msgId, out _);
-                    throw new TimeoutException("ZeroMQ request timed out");
-                }
-
-                return await tcs.Task;
+                _pendingRequests.TryRemove(msgId, out _);
+                throw new TimeoutException("ZeroMQ request timed out");
             }
+
+            await timeoutCts.CancelAsync().ConfigureAwait(false);
+            return await tcs.Task.ConfigureAwait(false);
         }
-        else
-        {
-            var netMsg = new NetMQMessage();
-            netMsg.Append(command?.ToString() ?? string.Empty);
-            _sendQueue!.Enqueue(netMsg);
-            return CreateSuccessResult();
-        }
+
+        var rawMsg = new NetMQMessage();
+        rawMsg.Append(command?.ToString() ?? string.Empty);
+        TryEnqueueSend(rawMsg);
+        return CreateSuccessResult();
     }
 
-    public override async Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>> ExecuteWithTransaction(
+    public override Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>> ExecuteWithTransaction(
         IEnumerable<IBaseNpOnDbCommand> commands,
         CancellationToken cancellationToken = default)
     {

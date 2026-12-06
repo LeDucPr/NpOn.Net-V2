@@ -19,8 +19,6 @@ public class MySqlCell<T> : NpOnCell<T>
     private static DbType ResolveDbType(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;
-        if (underlying == typeof(Guid)) return DbType.Guid;
-        if (underlying == typeof(byte[])) return DbType.Binary;
         if (underlying.IsEnum) return ResolveDbType(Enum.GetUnderlyingType(underlying));
 
         return Type.GetTypeCode(underlying) switch
@@ -39,7 +37,17 @@ public class MySqlCell<T> : NpOnCell<T>
             TypeCode.Decimal => DbType.Decimal,
             TypeCode.DateTime => DbType.DateTime,
             TypeCode.String => DbType.String,
-            _ => DbType.Object
+            TypeCode.Char => DbType.StringFixedLength,
+            _ => underlying switch
+            {
+                _ when underlying == typeof(Guid) => DbType.Guid,
+                _ when underlying == typeof(byte[]) => DbType.Binary,
+                _ when underlying == typeof(DateTimeOffset) => DbType.DateTimeOffset,
+                _ when underlying == typeof(DateOnly) => DbType.Date,
+                _ when underlying == typeof(TimeOnly) => DbType.Time,
+                _ when underlying == typeof(TimeSpan) => DbType.Time,
+                _ => DbType.Object
+            }
         };
     }
 

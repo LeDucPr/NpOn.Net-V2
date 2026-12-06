@@ -23,6 +23,7 @@ public class MongoDbDriver : NpOnDbDriver
     public sealed override string Version { get; set; } = "Unknown";
 
     public override bool IsValidSession => _client != null && _database != null;
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
 
     public MongoDbDriver(MongoNpOnDbConnectOption option) : base(option) { }
 
@@ -34,32 +35,71 @@ public class MongoDbDriver : NpOnDbDriver
     {
         if (IsValidSession) return;
 
+        var staleClient = Interlocked.Exchange(ref _client, null);
+        _database = null;
+        if (staleClient != null)
+        {
+            try
+            {
+                staleClient.Dispose();
+            }
+            catch
+            {
+                // Ignore errors disposing stale client.
+            }
+        }
+
+        MongoClient? createdClient = null;
         try
         {
             var settings = MongoClientSettings.FromConnectionString(Option.ConnectionString);
             settings.ServerApi = new ServerApi(ServerApiVersion.V1);
-            _client   = new MongoClient(settings);
-            _database = _client.GetDatabase(Option.DatabaseName);
+            createdClient = new MongoClient(settings);
+            var database = createdClient.GetDatabase(Option.DatabaseName);
 
-            await _database.RunCommandAsync(
-                (Command<BsonDocument>)"{ping: 1}", cancellationToken: cancellationToken);
+            await database.RunCommandAsync(
+                (Command<BsonDocument>)"{ping: 1}", cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            var buildInfo = await _database.RunCommandAsync<BsonDocument>(
-                new BsonDocument("buildInfo", 1), cancellationToken: cancellationToken);
-            Version = buildInfo["version"].AsString;
-            Name    = $"MongoDB {Version}";
+            var buildInfo = await database.RunCommandAsync<BsonDocument>(
+                new BsonDocument("buildInfo", 1), cancellationToken: cancellationToken).ConfigureAwait(false);
+            Version   = buildInfo["version"].AsString;
+            Name      = $"MongoDB {Version}";
+            _client   = createdClient;
+            _database = database;
         }
         catch (Exception)
         {
             _client   = null;
             _database = null;
+            if (createdClient != null)
+            {
+                try
+                {
+                    createdClient.Dispose();
+                }
+                catch
+                {
+                    // Ignore dispose errors on failed connect.
+                }
+            }
         }
     }
 
     public override Task DisconnectAsync()
     {
-        _client   = null;
+        var client = Interlocked.Exchange(ref _client, null);
         _database = null;
+        if (client != null)
+        {
+            try
+            {
+                client.Dispose();
+            }
+            catch
+            {
+                // Ignore dispose errors during disconnect.
+            }
+        }
         return Task.CompletedTask;
     }
 

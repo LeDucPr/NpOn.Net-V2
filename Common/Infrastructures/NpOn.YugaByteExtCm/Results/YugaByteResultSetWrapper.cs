@@ -9,7 +9,7 @@ public class YugaByteResultSetWrapper : PostgresResultSetWrapper
     {
     }
 
-    public YugaByteResultSetWrapper(NpgsqlDataReader reader) : base(reader)
+    public YugaByteResultSetWrapper(NpgsqlDataReader? reader) : base(reader)
     {
     }
 }

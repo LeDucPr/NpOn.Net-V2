@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.IdentityModel.Tokens.Jwt;
+using System.Threading.RateLimiting;
 using Common.Applications.NpOn.CommonApplication.Builders;
 using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonApplication.Parameters;
@@ -5,6 +8,7 @@ using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HeaderConfig;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.IdentityModel.Logging;
 using NpOn.CommonGrpcCall;
@@ -13,6 +17,9 @@ namespace Common.Applications.NpOn.CommonApplication;
 
 public abstract class CommonProgram
 {
+    public const string RateLimitPolicyAuthStrict = "auth-strict";
+    public const string RateLimitPolicyApiDefault = "api-default";
+
     protected readonly string[] Args;
     protected virtual bool UseControllers => true;
     protected virtual EInterServiceIdentity[] AllowedInterServiceIdentities => [];
@@ -81,6 +88,11 @@ public abstract class CommonProgram
             .UseDefaultAuthenticationMode(); // authentication
 
         services.AddCors();
+
+        if (UseControllers)
+        {
+            services.AddRateLimiter(ConfigureDefaultRateLimiter);
+        }
 
 #if DEBUG
         if (EApplicationConfiguration.IsDevEnvironment.GetAppSettingConfig().AsDefaultBool()) // debug
@@ -195,9 +207,17 @@ public abstract class CommonProgram
             app.UseForwardedHeaders();
         }
 
-        app.UseRouting();
+        // Security response headers (OWASP hardening)
+        app.Use(async (ctx, next) =>
+        {
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.Headers["X-Frame-Options"] = "DENY";
+            ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+            ctx.Response.Headers["X-XSS-Protection"] = "0";
+            await next();
+        });
 
-        app.UseCors(builder => builder.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+        app.UseRouting();
 
         if (EApplicationConfiguration.IsUseResponseCompression.GetAppSettingConfig().AsDefaultBool())
             app.UseResponseCompression();
@@ -209,6 +229,10 @@ public abstract class CommonProgram
         {
             app.UseCors(corsPolicy);
         }
+        else if (EApplicationConfiguration.IsDevEnvironment.GetAppSettingConfig().AsDefaultBool())
+        {
+            app.UseCors(builder => builder.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+        }
 
         var authMode = InterServiceAuthConfigHelper.ResolveAuthMode();
         if (authMode == EInterServiceAuthMode.Mtls)
@@ -218,6 +242,11 @@ public abstract class CommonProgram
 
         app.UseAuthentication();
         app.UseAuthorization();
+
+        if (UseControllers)
+        {
+            app.UseRateLimiter();
+        }
 
         // Inter-service authentication middleware for gRPC (and strict all-endpoint protection for microservices)
         if (EApplicationConfiguration.IsUseGrpcStandardMode.GetAppSettingConfig().AsDefaultBool())
@@ -242,6 +271,66 @@ public abstract class CommonProgram
 
         string appName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
         app.MapGet("/", () => appName).AllowAnonymous();
+    }
+
+    /// <summary>
+    /// Configures ASP.NET Core Rate Limiting with strict auth throttling and default API token-bucket limits.
+    /// </summary>
+    public static void ConfigureDefaultRateLimiter(RateLimiterOptions options)
+    {
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+        options.OnRejected = async (context, cancellationToken) =>
+        {
+            int retryAfterSeconds = 60;
+            if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan retryAfter))
+            {
+                retryAfterSeconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+            }
+
+            context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            context.HttpContext.Response.Headers["Retry-After"] =
+                retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+
+            if (!context.HttpContext.Response.HasStarted)
+            {
+                context.HttpContext.Response.ContentType = "application/json";
+                await context.HttpContext.Response.WriteAsync(
+                    $"{{\"status\":false,\"error\":\"Too many requests. Please retry after {retryAfterSeconds} seconds.\"}}",
+                    cancellationToken);
+            }
+        };
+
+        options.AddPolicy(RateLimitPolicyAuthStrict, httpContext =>
+        {
+            string partitionKey = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            return RateLimitPartition.GetSlidingWindowLimiter(partitionKey, _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+        });
+
+        options.AddPolicy(RateLimitPolicyApiDefault, httpContext =>
+        {
+            string? userId = httpContext.User?.FindFirst(JwtRegisteredClaimNames.Sid)?.Value
+                             ?? httpContext.User?.Identity?.Name;
+            string partitionKey = !string.IsNullOrWhiteSpace(userId)
+                ? $"user:{userId}"
+                : $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+
+            return RateLimitPartition.GetTokenBucketLimiter(partitionKey, _ => new TokenBucketRateLimiterOptions
+            {
+                TokenLimit = 120,
+                ReplenishmentPeriod = TimeSpan.FromMinutes(1),
+                TokensPerPeriod = 120,
+                AutoReplenishment = true,
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+        });
     }
 
     /// <summary>

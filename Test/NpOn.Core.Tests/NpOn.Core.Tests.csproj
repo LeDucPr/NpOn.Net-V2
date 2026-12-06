@@ -32,7 +32,23 @@
     <PackageReference Include="NpOn.Tracker.Proto" />
     <PackageReference Include="NpOn.TrackerLogAppExtUse" />
     <PackageReference Include="NpOn.ClickHouseFactory" />
+    <PackageReference Include="NpOn.ClickHouseExtCm" />
+    <PackageReference Include="NpOn.MssqlExtCm" />
+    <PackageReference Include="NpOn.MssqlFactory" />
+    <PackageReference Include="NpOn.MySqlExtCm" />
+    <PackageReference Include="NpOn.MySqlFactory" />
+    <PackageReference Include="NpOn.MongoDbExtCm" />
+    <PackageReference Include="NpOn.ElasticSearchExtCm" />
+    <PackageReference Include="NpOn.Neo4JExtCm" />
+    <PackageReference Include="NpOn.Neo4JFactory" />
+    <PackageReference Include="NpOn.YugaByteExtCm" />
     <PackageReference Include="NpOn.KafkaExtCm" />
+    <PackageReference Include="NpOn.ZeroMqExtCm" />
+    <PackageReference Include="NpOn.MinIoExtCm" />
+    <PackageReference Include="NpOn.SqliteExtCm" />
+    <PackageReference Include="NpOn.DuckDbExtCm" />
+    <PackageReference Include="NpOn.MqttExtCm" />
+    <PackageReference Include="NpOn.NatsExtCm" />
   </ItemGroup>
 
   <ItemGroup>

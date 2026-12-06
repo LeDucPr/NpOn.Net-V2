@@ -7,4 +7,5 @@ public interface IKafkaEvent
     string? EventType { get; set; }
     DateTime Timestamp { get; set; }
     Dictionary<string, string>? Headers { get; set; }
+    string? PartitionKey { get => null; set { } }
 }

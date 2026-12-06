@@ -25,6 +25,7 @@ public class ClickHouseDriver : NpOnDbDriver
     public sealed override string Version { get; set; } = "1.0";
 
     public override bool IsValidSession => Connection is { State: ConnectionState.Open };
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.NativeDriverPool;
 
     public ClickHouseDriver(INpOnConnectOption option, IObjectPoolStore? objectPoolStore = null) : base(option)
     {
@@ -38,8 +39,21 @@ public class ClickHouseDriver : NpOnDbDriver
     {
         if (IsValidSession) return;
 
+        var stale = Interlocked.Exchange(ref Connection, null);
+        if (stale != null)
+        {
+            try
+            {
+                await stale.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore errors disposing stale connection.
+            }
+        }
+
         Connection = new ClickHouseConnection(Option.ConnectionString);
-        await Connection.OpenAsync(cancellationToken);
+        await Connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         Version = Connection.ServerVersion.AsEmptyString();
         Name = $"ClickHouse Server {Connection.DataSource}";
@@ -47,10 +61,28 @@ public class ClickHouseDriver : NpOnDbDriver
 
     public override async Task DisconnectAsync()
     {
-        if (Connection != null)
+        var conn = Interlocked.Exchange(ref Connection, null);
+        if (conn != null)
         {
-            await Connection.DisposeAsync();
-            Connection = null;
+            try
+            {
+                await conn.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore close errors on dropped sockets.
+            }
+            finally
+            {
+                try
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore dispose errors on dropped sockets.
+                }
+            }
         }
     }
 

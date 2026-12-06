@@ -17,7 +17,7 @@ public enum EKafkaTopicConfig
     CleanupPolicy,
 
     // Kiểu nén dữ liệu: none, gzip, snappy, lz4, zstd
-    [Display(Name = "compression.type", Description = "producer / none / gzip / snappy / lz4 / zstd")]
+    [Display(Name = "compression.type", Description = "lz4")]
     CompressionType,
 
     // Kích thước tối đa của một segment log (bytes)
@@ -37,7 +37,7 @@ public enum EKafkaTopicConfig
     MinInsyncReplicas,
 
     // Cho phép bầu leader từ replica chưa đồng bộ (true = có thể mất dữ liệu, false = an toàn hơn)
-    [Display(Name = "unclean.leader.election.enable", Description = "true")]
+    [Display(Name = "unclean.leader.election.enable", Description = "false")]
     UncleanLeaderElectionEnable,
 
     // Kích thước tối đa của một message (bytes)
@@ -65,11 +65,11 @@ public enum EKafkaTopicConfig
     IndexIntervalBytes,
 
     // Khoảng cách giữa các offset index entry (bytes)
-    [Display(Name = "flush.messages", Description = "0")] // 0 = không ép flush theo số message
+    [Display(Name = "flush.messages", Description = "9223372036854775807")] // Long.MaxValue = không ép flush theo số message
     FlushMessages,
 
     // Thời gian ép flush log ra disk (ms)
-    [Display(Name = "flush.ms", Description = "0")]
+    [Display(Name = "flush.ms", Description = "9223372036854775807")] // Long.MaxValue = để OS quản lý flush
     FlushMs,
 
     // Thời gian giữ lại offset commit (ms)

@@ -17,6 +17,7 @@ public class Neo4JDriver : NpOnDbDriver
     public sealed override string Version { get; set; } = "Unknown";
 
     public override bool IsValidSession => _driver != null;
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
 
     public Neo4JDriver(INpOnConnectOption option) : base(option)
     {
@@ -30,20 +31,21 @@ public class Neo4JDriver : NpOnDbDriver
     {
         if (IsValidSession) return;
 
+        IDriver? createdDriver = null;
         try
         {
-            _driver = GraphDatabase.Driver(
+            createdDriver = GraphDatabase.Driver(
                 Option.ConnectionString,
                 AuthTokens.None
             );
 
-            await _driver.VerifyConnectivityAsync();
+            await createdDriver.VerifyConnectivityAsync().ConfigureAwait(false);
 
-            var session = _driver.AsyncSession(o => o.WithDatabase(_databaseName));
+            var session = createdDriver.AsyncSession(o => o.WithDatabase(_databaseName));
             try
             {
-                var result = await session.RunAsync("CALL dbms.components() YIELD name, versions RETURN name, versions");
-                var record = await result.SingleAsync();
+                var result = await session.RunAsync("CALL dbms.components() YIELD name, versions RETURN name, versions").ConfigureAwait(false);
+                var record = await result.SingleAsync().ConfigureAwait(false);
                 Name = record["name"].As<string>();
                 var versions = record["versions"].As<List<object>>();
                 Version = versions.Count > 0 ? versions[0]?.ToString() ?? "Unknown" : "Unknown";
@@ -55,22 +57,41 @@ public class Neo4JDriver : NpOnDbDriver
             }
             finally
             {
-                await session.CloseAsync();
+                await session.CloseAsync().ConfigureAwait(false);
             }
+
+            _driver = createdDriver;
         }
         catch (Exception)
         {
-            _driver?.Dispose();
             _driver = null;
+            if (createdDriver != null)
+            {
+                try
+                {
+                    await createdDriver.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore dispose errors on failed connect.
+                }
+            }
         }
     }
 
     public override async Task DisconnectAsync()
     {
-        if (_driver != null)
+        var driver = Interlocked.Exchange(ref _driver, null);
+        if (driver != null)
         {
-            await _driver.DisposeAsync();
-            _driver = null;
+            try
+            {
+                await driver.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore dispose errors on dropped driver.
+            }
         }
     }
 

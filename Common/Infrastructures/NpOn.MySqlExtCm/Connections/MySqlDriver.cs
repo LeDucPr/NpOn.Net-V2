@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Net.Sockets;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
@@ -16,6 +17,11 @@ namespace Common.Infrastructures.NpOn.MySqlExtCm.Connections;
 
 public class MySqlDriver : NpOnDbDriver
 {
+    private const uint DefaultConnectionIdleTimeoutSeconds = 45;
+    private const uint DefaultConnectionLifeTimeSeconds = 300;
+    private const uint DefaultKeepaliveSeconds = 15;
+    private const uint DefaultConnectionTimeoutSeconds = 5;
+
     protected MySqlConnection? Connection;
     protected readonly IObjectPool<MySqlResultSetWrapper>? ResultSetPool;
 
@@ -23,6 +29,7 @@ public class MySqlDriver : NpOnDbDriver
     public override string Version { get; set; } = "1.0";
 
     public override bool IsValidSession => Connection is { State: ConnectionState.Open };
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.NativeDriverPool;
 
     public MySqlDriver(INpOnConnectOption option, IObjectPoolStore? objectPoolStore = null) : base(option)
     {
@@ -33,6 +40,48 @@ public class MySqlDriver : NpOnDbDriver
         }
     }
 
+    public static string HardenConnectionString(string rawConnectionString)
+    {
+        if (string.IsNullOrWhiteSpace(rawConnectionString))
+            return rawConnectionString;
+
+        var explicitKeys = ExtractNormalizedKeys(rawConnectionString);
+        var builder = new MySqlConnectionStringBuilder(rawConnectionString);
+
+        if (!explicitKeys.Contains("Pooling"))
+            builder.Pooling = true;
+
+        if (!explicitKeys.Contains("ConnectionIdleTimeout"))
+            builder.ConnectionIdleTimeout = DefaultConnectionIdleTimeoutSeconds;
+
+        if (!explicitKeys.Contains("ConnectionLifeTime"))
+            builder.ConnectionLifeTime = DefaultConnectionLifeTimeSeconds;
+
+        if (!explicitKeys.Contains("Keepalive"))
+            builder.Keepalive = DefaultKeepaliveSeconds;
+
+        if (!explicitKeys.Contains("ConnectionTimeout")
+            && !explicitKeys.Contains("ConnectTimeout")
+            && !explicitKeys.Contains("Timeout"))
+        {
+            builder.ConnectionTimeout = DefaultConnectionTimeoutSeconds;
+        }
+
+        return builder.ConnectionString;
+    }
+
+    private static HashSet<string> ExtractNormalizedKeys(string rawConnectionString)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rawBuilder = new DbConnectionStringBuilder { ConnectionString = rawConnectionString };
+        foreach (string key in rawBuilder.Keys)
+        {
+            keys.Add(key.Replace(" ", string.Empty, StringComparison.Ordinal));
+        }
+
+        return keys;
+    }
+
     public override async Task ConnectAsync(CancellationToken cancellationToken)
     {
         if (IsValidSession)
@@ -40,22 +89,50 @@ public class MySqlDriver : NpOnDbDriver
             return; // Already connected.
         }
 
-        // await DisconnectAsync();
-        Connection ??= new MySqlConnection(Option.ConnectionString);
-        await Connection.OpenAsync(cancellationToken);
+        var stale = Interlocked.Exchange(ref Connection, null);
+        if (stale != null)
+        {
+            try
+            {
+                await stale.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore errors disposing stale connection.
+            }
+        }
+
+        var hardenedConnStr = HardenConnectionString(Option.ConnectionString ?? string.Empty);
+        Connection = new MySqlConnection(hardenedConnStr);
+        await Connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         Version = Connection.ServerVersion;
         Name = Connection.Database;
-        // else
-        //     Name = $"MySqlSql {_connection.ServerVersion}"; // ?????????????
     }
 
     public override async Task DisconnectAsync()
     {
-        if (Connection != null)
+        var conn = Interlocked.Exchange(ref Connection, null);
+        if (conn != null)
         {
-            await Connection.CloseAsync();
-            await Connection.DisposeAsync();
-            Connection = null;
+            try
+            {
+                await conn.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore close errors on dropped sockets.
+            }
+            finally
+            {
+                try
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore dispose errors on dropped sockets.
+                }
+            }
         }
     }
 

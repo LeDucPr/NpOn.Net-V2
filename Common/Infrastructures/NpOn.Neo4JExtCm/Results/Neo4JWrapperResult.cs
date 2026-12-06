@@ -23,10 +23,18 @@ public class Neo4JRowWrapper : NpOnWrapperResult<IRecord, IReadOnlyDictionary<st
             object? normalizedValue = null;
             Type dotNetType = typeof(object);
             
-            if (hasValue && rawObject != null)
+            if (hasValue && rawObject != null && rawObject is not DBNull)
             {
                 normalizedValue = Neo4JUtils.NormalizeNeo4JValue(rawObject);
                 dotNetType = Neo4JUtils.InferDotNetType(rawObject);
+                if (normalizedValue != null && !dotNetType.IsAssignableFrom(normalizedValue.GetType()))
+                {
+                    dotNetType = normalizedValue.GetType();
+                }
+                else if (normalizedValue == null)
+                {
+                    dotNetType = typeof(object);
+                }
             }
 
             var genericCellType = typeof(NpOnCell<>).MakeGenericType(dotNetType);
@@ -151,7 +159,7 @@ public class Neo4JColumnCollection : IReadOnlyDictionary<string, Neo4JColumnWrap
 
     public IReadOnlyDictionary<int, INpOnColumnWrapper?> GetColumnWrapperByIndexes(int[] indexes)
     {
-        indexes = indexes.OrderByDescending(x => x).Where(x => x < Count).Distinct().ToArray();
+        indexes = indexes.OrderByDescending(x => x).Where(x => x >= 0 && x < Count).Distinct().ToArray();
         Dictionary<int, INpOnColumnWrapper?> result = new();
         foreach (var index in indexes)
             result.Add(index, _columnWrappers[index]);

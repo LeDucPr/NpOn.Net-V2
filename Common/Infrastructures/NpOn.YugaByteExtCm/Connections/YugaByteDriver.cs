@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
 using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
 using Common.Extensions.NpOn.ICommonDb.Connections;
@@ -10,38 +12,98 @@ namespace Common.Infrastructures.NpOn.YugaByteExtCm.Connections;
 
 public class YugaByteDriver : PostgresDriver
 {
+    private const int DefaultKeepaliveSeconds = 15;
+    private const int DefaultConnectionIdleLifetimeSeconds = 45;
+    private const int DefaultConnectionPruningIntervalSeconds = 10;
+    private const int DefaultConnectionLifetimeSeconds = 300;
+    private const int DefaultConnectTimeoutSeconds = 5;
+
+    private static readonly ConcurrentDictionary<string, NpgsqlDataSource> YugaByteDataSourceCache =
+        new(StringComparer.Ordinal);
+
+    private static string? _cachedVersion;
+    private static string? _cachedName;
+
     public sealed override string Name { get; set; } = "NpOn-V2.YugaByteDriver";
     public sealed override string Version { get; set; } = "1.0";
+    public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.NativeDriverPool;
 
     public YugaByteDriver(INpOnConnectOption option, IObjectPoolStore? objectPoolStore = null) 
         : base(option, objectPoolStore)
     {
     }
 
-    public override async Task ConnectAsync(CancellationToken cancellationToken)
+    public new static string HardenConnectionString(string rawConnectionString)
     {
-        if (IsValidSession) return;
+        if (string.IsNullOrWhiteSpace(rawConnectionString))
+            return rawConnectionString;
 
-        var connectionString = Option.ConnectionString;
-        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        var explicitKeys = ExtractNormalizedKeys(rawConnectionString);
+        var builder = new NpgsqlConnectionStringBuilder(rawConnectionString);
 
-        // Custom handling for cluster-like connection strings
+        if (!explicitKeys.Contains("Pooling"))
+            builder.Pooling = true;
+
+        if (!explicitKeys.Contains("Keepalive"))
+            builder.KeepAlive = DefaultKeepaliveSeconds;
+
+        if (!explicitKeys.Contains("ConnectionIdleLifetime"))
+            builder.ConnectionIdleLifetime = DefaultConnectionIdleLifetimeSeconds;
+
+        if (!explicitKeys.Contains("ConnectionPruningInterval"))
+            builder.ConnectionPruningInterval = DefaultConnectionPruningIntervalSeconds;
+
+        if (!explicitKeys.Contains("ConnectionLifetime"))
+            builder.ConnectionLifetime = DefaultConnectionLifetimeSeconds;
+
+        if (!explicitKeys.Contains("Timeout")
+            && !explicitKeys.Contains("ConnectTimeout")
+            && !explicitKeys.Contains("ConnectionTimeout"))
+        {
+            builder.Timeout = DefaultConnectTimeoutSeconds;
+        }
+
+        return builder.ConnectionString;
+    }
+
+    private static HashSet<string> ExtractNormalizedKeys(string rawConnectionString)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rawBuilder = new DbConnectionStringBuilder { ConnectionString = rawConnectionString };
+        foreach (string key in rawBuilder.Keys)
+        {
+            keys.Add(key.Replace(" ", string.Empty, StringComparison.Ordinal));
+        }
+
+        return keys;
+    }
+
+    private static NpgsqlDataSource GetOrCreateYugaByteDataSource(string hardenedConnectionString)
+    {
+        if (YugaByteDataSourceCache.TryGetValue(hardenedConnectionString, out var existing))
+            return existing;
+
+        var created = NpgsqlDataSource.Create(hardenedConnectionString);
+        if (YugaByteDataSourceCache.TryAdd(hardenedConnectionString, created))
+            return created;
+
+        created.Dispose();
+        return YugaByteDataSourceCache[hardenedConnectionString];
+    }
+
+    public static string BuildConnectionString(string connectionString)
+    {
         string finalConnString = connectionString;
-        
+
         // Check if it's potentially a list of hosts without standard Npgsql prefix
-        if (!connectionString.Contains("Host=", StringComparison.OrdinalIgnoreCase) && 
+        if (!connectionString.Contains("Host=", StringComparison.OrdinalIgnoreCase) &&
             !connectionString.Contains("Server=", StringComparison.OrdinalIgnoreCase))
         {
             // Normalize separators to comma (standard for Npgsql multi-host)
             var hosts = connectionString.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
                                        .Select(h => h.Trim());
             var hostList = string.Join(",", hosts);
-            finalConnString = $"Host={hostList};Database=yugabyte;User Id=yugabyte;Password=yugabyte;";
-        }
-        else
-        {
-            // Even if it has Host=, ensure we normalize delimiters for multi-host consistency if needed
-            // But usually Npgsql handles comma-separated Host parameter fine.
+            finalConnString = $"Host={hostList};Database=yugabyte;";
         }
 
         // Add Yugabyte specific parameters for smart load balancing if not present
@@ -50,11 +112,78 @@ public class YugaByteDriver : PostgresDriver
             finalConnString = finalConnString.TrimEnd(';') + ";Load Balance=true;";
         }
 
-        Connection ??= new NpgsqlConnection(finalConnString);
-        await Connection.OpenAsync(cancellationToken);
-        
-        Version = Connection.PostgreSqlVersion.ToString();
-        Name = $"YugabyteDB Cluster ({Connection.Host})";
+        return finalConnString;
+    }
+
+    public override async Task ConnectAsync(CancellationToken cancellationToken)
+    {
+        if (IsValidSession) return;
+
+        var connectionString = Option.ConnectionString;
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("YugaByteDB connection string is required.");
+
+        var stale = Interlocked.Exchange(ref Connection, null);
+        if (stale != null)
+        {
+            try
+            {
+                await stale.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore errors disposing stale connection.
+            }
+        }
+
+        string finalConnString = BuildConnectionString(connectionString);
+        var connBuilder = new DbConnectionStringBuilder { ConnectionString = finalConnString };
+        bool hasUser =
+            (connBuilder.TryGetValue("Username", out var u1) && !string.IsNullOrWhiteSpace(u1?.ToString())) ||
+            (connBuilder.TryGetValue("User Id", out var u2) && !string.IsNullOrWhiteSpace(u2?.ToString())) ||
+            (connBuilder.TryGetValue("UID", out var u3) && !string.IsNullOrWhiteSpace(u3?.ToString()));
+        bool hasPassword =
+            (connBuilder.TryGetValue("Password", out var p1) && !string.IsNullOrWhiteSpace(p1?.ToString())) ||
+            (connBuilder.TryGetValue("PWD", out var p2) && !string.IsNullOrWhiteSpace(p2?.ToString()));
+        if (!hasUser || !hasPassword)
+        {
+            throw new InvalidOperationException(
+                "YugaByteDB connection string must explicitly specify Username and Password.");
+        }
+
+        string hardenedConnString = HardenConnectionString(finalConnString);
+        var dataSource = GetOrCreateYugaByteDataSource(hardenedConnString);
+        Connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        Version = _cachedVersion ??= Connection.PostgreSqlVersion.ToString();
+        Name = _cachedName ??= $"YugabyteDB Cluster ({Connection.Host})";
+    }
+
+    public override async Task DisconnectAsync()
+    {
+        var conn = Interlocked.Exchange(ref Connection, null);
+        if (conn != null)
+        {
+            try
+            {
+                await conn.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore close errors on dropped sockets.
+            }
+            finally
+            {
+                try
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore dispose errors on dropped sockets.
+                }
+            }
+        }
     }
 
     // Override fail result creators to use YugaByte specific wrappers
