@@ -1,3 +1,4 @@
+using Common.Extensions.NpOn.BaseDbFactory.Bulk;
 using Common.Extensions.NpOn.BaseDbFactory.Generics;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonDb.Connections;
@@ -62,11 +63,19 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
 
     #region Implement
 
+    private const int BulkCopyAutoThreshold = 10;
+
     public async Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
         where T : BaseDomain
     {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count >= BulkCopyAutoThreshold)
+        {
+            return await BulkCopy(list, isUseDefaultWhenNull).ConfigureAwait(false);
+        }
+
         (string commandText, List<INpOnDbCommandParam> npgsqlParameters) =
-            GetParams(domains, ERepositoryAction.Add, isUseDefaultWhenNull);
+            GetParams(list, ERepositoryAction.Add, isUseDefaultWhenNull);
 
         INpOnDbCommand dbCommand =
             new NpOnDbCommand(DbType, commandText, npgsqlParameters);
@@ -89,8 +98,18 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
     public async Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
         where T : BaseDomain
     {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count >= BulkCopyAutoThreshold)
+        {
+            var schema = BulkDomainRowExtractor.GetOrCompileSchema(list[0].GetType());
+            if (schema.PrimaryKeyColumns.Length > 0)
+            {
+                return await BulkMerge(list, isUseDefaultWhenNull).ConfigureAwait(false);
+            }
+        }
+
         (string commandText, List<INpOnDbCommandParam> npgsqlParameters) =
-            GetParams(domains, ERepositoryAction.Merge, isUseDefaultWhenNull);
+            GetParams(list, ERepositoryAction.Merge, isUseDefaultWhenNull);
 
         INpOnDbCommand dbCommand =
             new NpOnDbCommand(DbType, commandText, npgsqlParameters);
@@ -207,6 +226,52 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
             if (connection.Driver is PostgresDriver pgDriver)
             {
                 return await pgDriver.BinaryCopyAsync(tableName, columns, rawData);
+            }
+            throw new InvalidOperationException("Connection is not a valid Postgres connection.");
+        });
+    }
+
+    public async Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
+        where T : BaseDomain
+    {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count == 0)
+            return null;
+
+        var (tableName, columnNames, rows) = BulkDomainRowExtractor.Extract(
+            list,
+            isUseDefaultWhenNull: isUseDefaultWhenNull,
+            coalesceNullStringsToEmpty: false,
+            pruneAllDefaultColumns: !isUseDefaultWhenNull);
+
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is PostgresDriver pgDriver)
+            {
+                return await pgDriver.BinaryCopyAsync(tableName, columnNames, rows).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException("Connection is not a valid Postgres connection.");
+        });
+    }
+
+    public async Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
+        where T : BaseDomain
+    {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count == 0)
+            return null;
+
+        var (tableName, columnNames, pkColumns, rows) = BulkDomainRowExtractor.ExtractWithKeys(
+            list,
+            isUseDefaultWhenNull: isUseDefaultWhenNull,
+            coalesceNullStringsToEmpty: false,
+            pruneAllDefaultColumns: !isUseDefaultWhenNull);
+
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is PostgresDriver pgDriver)
+            {
+                return await pgDriver.BinaryMergeAsync(tableName, columnNames, pkColumns, rows).ConfigureAwait(false);
             }
             throw new InvalidOperationException("Connection is not a valid Postgres connection.");
         });

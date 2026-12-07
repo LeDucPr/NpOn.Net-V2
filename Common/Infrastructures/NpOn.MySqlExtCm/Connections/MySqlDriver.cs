@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Net.Sockets;
+using Common.Extensions.NpOn.CommonDb.Bulk;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.CommonDb.DbTransactions;
@@ -316,6 +317,177 @@ public class MySqlDriver : NpOnDbDriver
                || MySqlClientErrorCodes.Contains(code)
                || ex.InnerException is SocketException
                || ex.InnerException is IOException;
+    }
+
+    /// <summary>
+    /// High-throughput MySQL/MariaDB native bulk loader via <see cref="MySqlBulkCopy"/> streaming from <see cref="ObjectArrayDataReader"/>.
+    /// Requires <c>AllowLoadLocalInfile=true</c> on the connection string and <c>local_infile=1</c> on the MySQL server.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkCopyAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        try
+        {
+            var bulkCopy = new MySqlBulkCopy(Connection)
+            {
+                DestinationTableName = tableName,
+                BulkCopyTimeout = 120
+            };
+
+            for (int i = 0; i < columns.Count; i++)
+            {
+                bulkCopy.ColumnMappings.Add(new MySqlBulkCopyColumnMapping(i, columns[i]));
+            }
+
+            using var reader = new ObjectArrayDataReader(columns, rows);
+            await bulkCopy.WriteToServerAsync(reader, cancellationToken).ConfigureAwait(false);
+
+            if (ResultSetPool != null)
+            {
+                var wrapper = ResultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new MySqlResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    /// <summary>
+    /// High-throughput atomic MySQL/MariaDB Native Bulk MERGE (UPSERT):
+    /// Creates a TEMPORARY staging table, streams rows via MySqlBulkCopy, and executes a single atomic
+    /// INSERT INTO target SELECT ... FROM staging ON DUPLICATE KEY UPDATE inside a transaction.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkMergeAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<string> primaryKeyColumns,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        string stagingTable = $"`_npon_stg_{Guid.NewGuid():N}`";
+        try
+        {
+            string backtickCols = string.Join(", ", columns.Select(c => $"`{c}`"));
+            var pkSet = new HashSet<string>(primaryKeyColumns, StringComparer.OrdinalIgnoreCase);
+            var updateCols = columns.Where(c => !pkSet.Contains(c)).ToList();
+
+            await using var tx = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+            await using (var createCmd = Connection.CreateCommand())
+            {
+                createCmd.Transaction = tx;
+                createCmd.CommandText = $"CREATE TEMPORARY TABLE {stagingTable} LIKE {tableName};";
+                await createCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var bulkCopy = new MySqlBulkCopy(Connection, tx)
+            {
+                DestinationTableName = stagingTable,
+                BulkCopyTimeout = 120
+            };
+
+            for (int i = 0; i < columns.Count; i++)
+            {
+                bulkCopy.ColumnMappings.Add(new MySqlBulkCopyColumnMapping(i, columns[i]));
+            }
+
+            using (var reader = new ObjectArrayDataReader(columns, rows))
+            {
+                await bulkCopy.WriteToServerAsync(reader, cancellationToken).ConfigureAwait(false);
+            }
+
+            string duplicateClause = updateCols.Count > 0
+                ? "ON DUPLICATE KEY UPDATE " + string.Join(", ", updateCols.Select(c => $"`{c}` = VALUES(`{c}`)"))
+                : $"ON DUPLICATE KEY UPDATE `{columns[0]}` = `{columns[0]}`";
+
+            await using (var mergeCmd = Connection.CreateCommand())
+            {
+                mergeCmd.Transaction = tx;
+                mergeCmd.CommandTimeout = 120;
+                mergeCmd.CommandText =
+                    $"INSERT INTO {tableName} ({backtickCols}) SELECT {backtickCols} FROM {stagingTable} {duplicateClause};";
+                await mergeCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await using (var dropCmd = Connection.CreateCommand())
+            {
+                dropCmd.Transaction = tx;
+                dropCmd.CommandText = $"DROP TEMPORARY TABLE IF EXISTS {stagingTable};";
+                await dropCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            if (ResultSetPool != null)
+            {
+                var wrapper = ResultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new MySqlResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (IsValidSession && Connection != null)
+                {
+                    await using var cleanup = Connection.CreateCommand();
+                    cleanup.CommandText = $"DROP TEMPORARY TABLE IF EXISTS {stagingTable};";
+                    await cleanup.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Ignore temp table cleanup errors
+            }
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
     }
 
     // MySQL error codes liên quan đến mất kết nối

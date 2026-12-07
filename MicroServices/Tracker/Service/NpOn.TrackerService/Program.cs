@@ -20,6 +20,7 @@ using MicroServices.Tracker.Service.NpOn.TrackerService.Services;
 using MicroServices.Tracker.StorageAdapter.NpOn.ITrackerStorageAdapter;
 using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter;
 using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter.GeneralProtoClient;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NpOn.CommonGrpcCall;
 using NpOn.Protos.Account.V1;
@@ -70,6 +71,24 @@ public sealed class Program : HttpCommonProgram
                     s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountGroupProtoService.AccountGroupProtoServiceClient>(url);
                 })
                 .AddProtoConnectService<TrackerLogProtoService.TrackerLogProtoServiceClient>(EUrlConfiguration.TrackerServiceUrl);
+
+            int grpcPort = EApplicationConfiguration.HostPort.GetAppSettingConfig().AsDefaultInt();
+            if (grpcPort <= 0) grpcPort = 40003;
+            int metricsPort = int.TryParse(Environment.GetEnvironmentVariable("MetricsPort"), out int parsedMetricsPort) && parsedMetricsPort > 0
+                ? parsedMetricsPort
+                : 40013;
+
+            services.Configure<KestrelServerOptions>(options =>
+            {
+                options.ListenAnyIP(grpcPort, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http2;
+                });
+                options.ListenAnyIP(metricsPort, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http1;
+                });
+            });
         }
 
         IObjectPoolStore store = new ObjectPoolStore().PreAllocate(

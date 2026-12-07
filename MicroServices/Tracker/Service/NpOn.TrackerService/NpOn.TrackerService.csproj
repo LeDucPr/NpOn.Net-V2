@@ -3,8 +3,15 @@
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
         <Nullable>enable</Nullable>
+        <RollForward>LatestMajor</RollForward>
         <ImplicitUsings>enable</ImplicitUsings>
+        <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
         <RootNamespace>MicroServices.Tracker.Service.NpOn.TrackerService</RootNamespace>
+
+        <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
+        <ContainerImageName>npon-v2-aiot-backend-trackerservice</ContainerImageName>
+        <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled</ContainerBaseImage>
+        <ContainerImageTag>latest</ContainerImageTag>
     </PropertyGroup>
 
     <ItemGroup>

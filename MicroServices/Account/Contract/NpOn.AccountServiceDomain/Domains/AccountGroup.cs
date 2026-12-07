@@ -69,7 +69,7 @@ public static class AccountGroupExtensions
         if (command.Members is not { Length: > 0 })
             return groupMembers;
 
-        foreach (var memberId in command.Members)
+        foreach (var memberId in command.Members.Where(x => x != Guid.Empty).Distinct())
             groupMembers.Add(new AccountGroup(command, memberId));
         return groupMembers;
     }
@@ -91,7 +91,7 @@ public static class AccountGroupExtensions
         List<AccountGroup> groupMembers = new();
 
         var existed = accountExistedFromOldGroups != null
-            ? new HashSet<Guid>(accountExistedFromOldGroups)
+            ? new HashSet<Guid>(accountExistedFromOldGroups.Where(x => x != Guid.Empty))
             : new HashSet<Guid>();
 
         foreach (var component in command.Components)
@@ -117,7 +117,7 @@ public static class AccountGroupExtensions
 
             if (component.MemberAdds != null) // Get accounts to add (not yet in existed)
             {
-                var toAdd = component.MemberAdds.Where(x => !existed.Contains(x)).ToList();
+                var toAdd = component.MemberAdds.Where(x => x != Guid.Empty && !existed.Contains(x)).ToList();
                 adds.AddRange(toAdd);
                 foreach (var id in toAdd)
                     existed.Add(id); // update to the current set

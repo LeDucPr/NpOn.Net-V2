@@ -33,6 +33,8 @@ public sealed class ClickHouseKafkaTrackerLogSink(
     IKafkaProducer? kafkaProducer = null
 ) : ITrackerLogBatchSink
 {
+    private const int MaxKafkaBatchChunkSize = 100;
+
     public async Task<bool> WriteBatchAsync(
         ETrackerSeverityBucket bucket,
         IReadOnlyList<SystemLog> batch,
@@ -76,31 +78,48 @@ public sealed class ClickHouseKafkaTrackerLogSink(
             {
                 string topic = TrackerLogPartitionChannelOptions.GetKafkaTopic(bucket);
                 string bucketLabel = bucket.ToBucketLabel();
-                var kafkaEvent = new KafkaEvent<TrackerLogKafkaBatchEvent>
+                for (int offset = 0; offset < batch.Count; offset += MaxKafkaBatchChunkSize)
                 {
-                    EventType = topic,
-                    StringContent = JsonSerializer.Serialize(new
+                    int chunkCount = Math.Min(MaxKafkaBatchChunkSize, batch.Count - offset);
+                    IReadOnlyList<SystemLog> chunk;
+                    if (offset == 0 && chunkCount == batch.Count)
                     {
-                        topic,
-                        severity_bucket = bucketLabel,
-                        count = batch.Count,
-                        logs = batch
-                    }),
-                    Headers = new Dictionary<string, string>
-                    {
-                        ["kafka_topic"] = topic,
-                        ["severity_bucket"] = bucketLabel,
-                        ["batch_count"] = batch.Count.ToString(CultureInfo.InvariantCulture)
-                    },
-                    MessageContent = new TrackerLogKafkaBatchEvent
-                    {
-                        Topic = topic,
-                        SeverityBucket = (int)bucket,
-                        Count = batch.Count,
-                        TimestampUtc = DateTime.UtcNow
+                        chunk = batch;
                     }
-                };
-                kafkaProducer.AddEvent(kafkaEvent);
+                    else
+                    {
+                        var slice = new List<SystemLog>(chunkCount);
+                        for (int i = 0; i < chunkCount; i++)
+                            slice.Add(batch[offset + i]);
+                        chunk = slice;
+                    }
+
+                    var kafkaEvent = new KafkaEvent<TrackerLogKafkaBatchEvent>
+                    {
+                        EventType = topic,
+                        StringContent = JsonSerializer.Serialize(new
+                        {
+                            topic,
+                            severity_bucket = bucketLabel,
+                            count = chunk.Count,
+                            logs = chunk
+                        }),
+                        Headers = new Dictionary<string, string>
+                        {
+                            ["kafka_topic"] = topic,
+                            ["severity_bucket"] = bucketLabel,
+                            ["batch_count"] = chunk.Count.ToString(CultureInfo.InvariantCulture)
+                        },
+                        MessageContent = new TrackerLogKafkaBatchEvent
+                        {
+                            Topic = topic,
+                            SeverityBucket = (int)bucket,
+                            Count = chunk.Count,
+                            TimestampUtc = DateTime.UtcNow
+                        }
+                    };
+                    kafkaProducer.AddEvent(kafkaEvent);
+                }
             }
             catch (Exception ex)
             {

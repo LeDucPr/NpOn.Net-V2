@@ -1344,6 +1344,9 @@ public class PermissionSelfHealingTests
             return Task.FromResult<INpOnWrapperResult?>(res);
         }
 
+        public Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => Add(domains, isUseDefaultWhenNull);
+        public Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => Merge(domains, isUseDefaultWhenNull);
+
         public Task<INpOnWrapperResult?> Update<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain
         {
             foreach (var d in domains)

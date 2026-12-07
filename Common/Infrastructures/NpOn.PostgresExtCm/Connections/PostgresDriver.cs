@@ -174,31 +174,52 @@ public class PostgresDriver : NpOnDbDriver
         return new NpOnDbTransaction(npgsqlTransaction);
     }
 
-    public async Task<INpOnWrapperResult> BinaryCopyAsync(string tableName, IReadOnlyList<string> columns, IReadOnlyList<object[]> rows)
+    public Task<INpOnWrapperResult> BinaryCopyAsync(string tableName, IReadOnlyList<string> columns, IReadOnlyList<object[]> rows)
     {
+        return BinaryCopyAsync(tableName, columns, (IReadOnlyList<object?[]>)rows, CancellationToken.None);
+    }
+
+    public async Task<INpOnWrapperResult> BinaryCopyAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
         if (!IsValidSession || Connection == null)
-            return CreateFailResult(EDbError.Connection);
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
 
         try
         {
             var quotedColumns = string.Join(", ", columns.Select(c => $"\"{c}\""));
             var copySql = $"COPY {tableName} ({quotedColumns}) FROM STDIN (FORMAT BINARY)";
-            await using var writer = await Connection.BeginBinaryImportAsync(copySql);
+            await using var writer = await Connection.BeginBinaryImportAsync(copySql, cancellationToken).ConfigureAwait(false);
 
             for (int r = 0; r < rows.Count; r++)
             {
-                await writer.StartRowAsync();
+                await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
                 var rowData = rows[r];
                 for (int c = 0; c < rowData.Length; c++)
                 {
                     var val = rowData[c];
                     if (val == null || val is DBNull)
-                        await writer.WriteNullAsync();
+                    {
+                        await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                    }
                     else
-                        await writer.WriteAsync(val);
+                    {
+                        await writer.WriteAsync(val, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
-            await writer.CompleteAsync();
+
+            await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
 
             if (ResultSetPool != null)
             {
@@ -217,6 +238,159 @@ public class PostgresDriver : NpOnDbDriver
         {
             return CreateFailResult(ex);
         }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    /// <summary>
+    /// High-throughput atomic PostgreSQL/YugaByteDB Native Bulk MERGE (UPSERT):
+    /// Creates an ON COMMIT DROP temp staging table, streams rows via Binary COPY (NpgsqlBinaryImporter),
+    /// and executes a single set-based INSERT ... SELECT ... ON CONFLICT (pk) DO UPDATE inside one transaction.
+    /// Automatically deduplicates duplicate PKs within the same batch (last-write-wins) to prevent Postgres 21000 errors.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BinaryMergeAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<string> primaryKeyColumns,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || primaryKeyColumns.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        try
+        {
+            IReadOnlyList<object?[]> dedupedRows = DeduplicateRowsByPk(columns, primaryKeyColumns, rows);
+            string stagingTable = $"\"_npon_stg_{Guid.NewGuid():N}\"";
+            string quotedColumns = string.Join(", ", columns.Select(c => $"\"{c}\""));
+            string quotedPks = string.Join(", ", primaryKeyColumns.Select(c => $"\"{c}\""));
+
+            var pkSet = new HashSet<string>(primaryKeyColumns, StringComparer.OrdinalIgnoreCase);
+            var updateCols = columns.Where(c => !pkSet.Contains(c)).ToList();
+
+            await using var tx = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+            await using (var createCmd = Connection.CreateCommand())
+            {
+                createCmd.Transaction = tx;
+                createCmd.CommandText = $"CREATE TEMP TABLE {stagingTable} (LIKE {tableName} INCLUDING DEFAULTS) ON COMMIT DROP;";
+                await createCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            string copySql = $"COPY {stagingTable} ({quotedColumns}) FROM STDIN (FORMAT BINARY)";
+            await using (var writer = await Connection.BeginBinaryImportAsync(copySql, cancellationToken).ConfigureAwait(false))
+            {
+                for (int r = 0; r < dedupedRows.Count; r++)
+                {
+                    await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
+                    var rowData = dedupedRows[r];
+                    for (int c = 0; c < rowData.Length; c++)
+                    {
+                        var val = rowData[c];
+                        if (val == null || val is DBNull)
+                            await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                        else
+                            await writer.WriteAsync(val, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            string conflictAction = updateCols.Count > 0
+                ? "DO UPDATE SET " + string.Join(", ", updateCols.Select(c => $"\"{c}\" = EXCLUDED.\"{c}\""))
+                : "DO NOTHING";
+
+            await using (var mergeCmd = Connection.CreateCommand())
+            {
+                mergeCmd.Transaction = tx;
+                mergeCmd.CommandText =
+                    $"INSERT INTO {tableName} ({quotedColumns}) SELECT {quotedColumns} FROM {stagingTable} ON CONFLICT ({quotedPks}) {conflictAction};";
+                await mergeCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            if (ResultSetPool != null)
+            {
+                var fastWrapper = ResultSetPool.Get();
+                fastWrapper.Reset();
+                fastWrapper.SetSuccess();
+                fastWrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return fastWrapper;
+            }
+
+            var result = new PostgresResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    private static IReadOnlyList<object?[]> DeduplicateRowsByPk(
+        IReadOnlyList<string> columns,
+        IReadOnlyList<string> primaryKeyColumns,
+        IReadOnlyList<object?[]> rows)
+    {
+        if (rows.Count <= 1) return rows;
+
+        int[] pkIndices = new int[primaryKeyColumns.Count];
+        for (int p = 0; p < primaryKeyColumns.Count; p++)
+        {
+            int idx = -1;
+            for (int c = 0; c < columns.Count; c++)
+            {
+                if (string.Equals(columns[c], primaryKeyColumns[p], StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = c;
+                    break;
+                }
+            }
+            if (idx < 0) return rows;
+            pkIndices[p] = idx;
+        }
+
+        // Preserve order while letting the last row with the same PK win
+        var lastIndexByKey = new Dictionary<string, int>(rows.Count, StringComparer.Ordinal);
+        bool hasDuplicate = false;
+        for (int r = 0; r < rows.Count; r++)
+        {
+            string key = BuildPkKey(rows[r], pkIndices);
+            if (lastIndexByKey.ContainsKey(key))
+                hasDuplicate = true;
+            lastIndexByKey[key] = r;
+        }
+
+        if (!hasDuplicate) return rows;
+
+        var result = new List<object?[]>(lastIndexByKey.Count);
+        foreach (int idx in lastIndexByKey.Values.OrderBy(i => i))
+        {
+            result.Add(rows[idx]);
+        }
+        return result;
+    }
+
+    private static string BuildPkKey(object?[] row, int[] pkIndices)
+    {
+        if (pkIndices.Length == 1)
+            return row[pkIndices[0]]?.ToString() ?? "<NULL>";
+        return string.Join("\u001F", pkIndices.Select(i => row[i]?.ToString() ?? "<NULL>"));
     }
 
     public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
@@ -380,7 +554,6 @@ public class PostgresDriver : NpOnDbDriver
         }
     }
 
-
     protected INpOnWrapperResult CreateFailResult(EDbError error)
     {
         if (ResultSetPool != null)
@@ -538,7 +711,6 @@ public class PostgresDriver : NpOnDbDriver
             ResetSessionTimeout();
         }
     }
-
     private static Func<NpgsqlDataReader, List<T>> GetOrCreateStreamReader<T>(NpgsqlDataReader reader) where T : class
     {
         var targetType = typeof(T);

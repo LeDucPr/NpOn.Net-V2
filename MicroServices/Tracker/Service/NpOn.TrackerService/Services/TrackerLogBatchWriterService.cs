@@ -16,11 +16,21 @@ public sealed class TrackerLogBatchWriterService(
 {
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        return Task.WhenAll(
-            RunPartitionLoopAsync(ETrackerSeverityBucket.Error, stoppingToken),
-            RunPartitionLoopAsync(ETrackerSeverityBucket.Warning, stoppingToken),
-            RunPartitionLoopAsync(ETrackerSeverityBucket.Normal, stoppingToken)
-        );
+        var tasks = new List<Task>(
+            TrackerLogPartitionChannelOptions.ErrorWorkerCount +
+            TrackerLogPartitionChannelOptions.WarningWorkerCount +
+            TrackerLogPartitionChannelOptions.NormalWorkerCount);
+
+        for (int i = 0; i < TrackerLogPartitionChannelOptions.ErrorWorkerCount; i++)
+            tasks.Add(RunPartitionLoopAsync(ETrackerSeverityBucket.Error, stoppingToken));
+
+        for (int i = 0; i < TrackerLogPartitionChannelOptions.WarningWorkerCount; i++)
+            tasks.Add(RunPartitionLoopAsync(ETrackerSeverityBucket.Warning, stoppingToken));
+
+        for (int i = 0; i < TrackerLogPartitionChannelOptions.NormalWorkerCount; i++)
+            tasks.Add(RunPartitionLoopAsync(ETrackerSeverityBucket.Normal, stoppingToken));
+
+        return Task.WhenAll(tasks);
     }
 
     private async Task RunPartitionLoopAsync(ETrackerSeverityBucket bucket, CancellationToken stoppingToken)

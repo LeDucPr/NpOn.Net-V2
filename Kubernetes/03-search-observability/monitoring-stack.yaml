@@ -1189,10 +1189,10 @@ metadata:
   labels:
     app: grafana
 spec:
-  type: ClusterIP
+  type: LoadBalancer
   ports:
     - name: http
-      port: 3000
+      port: 3001
       targetPort: 3000
   selector:
     app: grafana

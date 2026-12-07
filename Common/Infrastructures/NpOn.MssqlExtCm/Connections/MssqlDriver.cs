@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using Common.Extensions.NpOn.CommonDb.Bulk;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.CommonDb.DbTransactions;
@@ -298,6 +299,214 @@ public class MssqlDriver : NpOnDbDriver
             default:
                 return (string.Empty, null);
         }
+    }
+
+    /// <summary>
+    /// High-throughput MSSQL native TDS Bulk Load via <see cref="SqlBulkCopy"/> streaming from <see cref="ObjectArrayDataReader"/>.
+    /// Eliminates the 2,100-parameter SQL Server cap and achieves 100,000+ rows/sec.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkCopyAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        int batchSize = 5_000,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        try
+        {
+            using var bulkCopy = new SqlBulkCopy(Connection)
+            {
+                DestinationTableName = tableName,
+                BatchSize = Math.Max(1, Math.Min(batchSize, rows.Count)),
+                EnableStreaming = true,
+                BulkCopyTimeout = 120
+            };
+
+            for (int i = 0; i < columns.Count; i++)
+            {
+                bulkCopy.ColumnMappings.Add(columns[i], columns[i]);
+            }
+
+            using var reader = new ObjectArrayDataReader(columns, rows);
+            await bulkCopy.WriteToServerAsync(reader, cancellationToken).ConfigureAwait(false);
+
+            if (ResultSetPool != null)
+            {
+                var wrapper = ResultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new MssqlResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    /// <summary>
+    /// High-throughput atomic MSSQL Native Bulk MERGE (UPSERT):
+    /// Creates a local #temp staging table, streams rows via SqlBulkCopy, and executes a single atomic T-SQL MERGE.
+    /// Automatically deduplicates duplicate PKs within the same batch (last-write-wins).
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkMergeAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<string> primaryKeyColumns,
+        IReadOnlyList<object?[]> rows,
+        int batchSize = 5_000,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || primaryKeyColumns.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        try
+        {
+            IReadOnlyList<object?[]> dedupedRows = DeduplicateRowsByPk(columns, primaryKeyColumns, rows);
+            string stagingTable = $"[#npon_stg_{Guid.NewGuid():N}]";
+            string bracketCols = string.Join(", ", columns.Select(c => $"[{c}]"));
+            string sourceCols = string.Join(", ", columns.Select(c => $"S.[{c}]"));
+
+            var pkSet = new HashSet<string>(primaryKeyColumns, StringComparer.OrdinalIgnoreCase);
+            var updateCols = columns.Where(c => !pkSet.Contains(c)).ToList();
+            string joinCond = string.Join(" AND ", primaryKeyColumns.Select(pk => $"T.[{pk}] = S.[{pk}]"));
+
+            await using var tx = (SqlTransaction)await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+            await using (var createCmd = Connection.CreateCommand())
+            {
+                createCmd.Transaction = tx;
+                createCmd.CommandText = $"SELECT TOP 0 {bracketCols} INTO {stagingTable} FROM {tableName};";
+                await createCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            using (var bulkCopy = new SqlBulkCopy(Connection, SqlBulkCopyOptions.Default, tx)
+            {
+                DestinationTableName = stagingTable,
+                BatchSize = Math.Max(1, Math.Min(batchSize, dedupedRows.Count)),
+                EnableStreaming = true,
+                BulkCopyTimeout = 120
+            })
+            {
+                for (int i = 0; i < columns.Count; i++)
+                {
+                    bulkCopy.ColumnMappings.Add(columns[i], columns[i]);
+                }
+
+                using var reader = new ObjectArrayDataReader(columns, dedupedRows);
+                await bulkCopy.WriteToServerAsync(reader, cancellationToken).ConfigureAwait(false);
+            }
+
+            string matchedClause = updateCols.Count > 0
+                ? $"WHEN MATCHED THEN UPDATE SET {string.Join(", ", updateCols.Select(c => $"T.[{c}] = S.[{c}]"))} "
+                : string.Empty;
+
+            await using (var mergeCmd = Connection.CreateCommand())
+            {
+                mergeCmd.Transaction = tx;
+                mergeCmd.CommandTimeout = 120;
+                mergeCmd.CommandText =
+                    $"MERGE INTO {tableName} AS T USING {stagingTable} AS S ON ({joinCond}) " +
+                    $"{matchedClause}" +
+                    $"WHEN NOT MATCHED THEN INSERT ({bracketCols}) VALUES ({sourceCols}); " +
+                    $"DROP TABLE {stagingTable};";
+                await mergeCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            if (ResultSetPool != null)
+            {
+                var wrapper = ResultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new MssqlResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    private static IReadOnlyList<object?[]> DeduplicateRowsByPk(
+        IReadOnlyList<string> columns,
+        IReadOnlyList<string> primaryKeyColumns,
+        IReadOnlyList<object?[]> rows)
+    {
+        if (rows.Count <= 1) return rows;
+
+        int[] pkIndices = new int[primaryKeyColumns.Count];
+        for (int p = 0; p < primaryKeyColumns.Count; p++)
+        {
+            int idx = -1;
+            for (int c = 0; c < columns.Count; c++)
+            {
+                if (string.Equals(columns[c], primaryKeyColumns[p], StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = c;
+                    break;
+                }
+            }
+            if (idx < 0) return rows;
+            pkIndices[p] = idx;
+        }
+
+        var lastIndexByKey = new Dictionary<string, int>(rows.Count, StringComparer.Ordinal);
+        bool hasDuplicate = false;
+        for (int r = 0; r < rows.Count; r++)
+        {
+            string key = pkIndices.Length == 1
+                ? rows[r][pkIndices[0]]?.ToString() ?? "<NULL>"
+                : string.Join("\u001F", pkIndices.Select(i => rows[r][i]?.ToString() ?? "<NULL>"));
+            if (lastIndexByKey.ContainsKey(key))
+                hasDuplicate = true;
+            lastIndexByKey[key] = r;
+        }
+
+        if (!hasDuplicate) return rows;
+
+        var result = new List<object?[]>(lastIndexByKey.Count);
+        foreach (int idx in lastIndexByKey.Values.OrderBy(i => i))
+        {
+            result.Add(rows[idx]);
+        }
+        return result;
     }
 
     private static bool IsMssqlConnectionDead(SqlException ex)

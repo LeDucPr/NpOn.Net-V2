@@ -308,6 +308,87 @@ public class CassandraDriver : NpOnDbDriver
         return primaryKeys;
     }
 
+    /// <summary>
+    /// High-throughput Cassandra/ScyllaDB bulk write using a cached Prepared Statement + Bounded Concurrent Async Fan-out.
+    /// Avoids multi-partition UNLOGGED BATCH coordinator bottlenecks per ScyllaDB/Cassandra official best practices.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkInsertAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        int maxDegreeOfParallelism = 64,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || rows.Count == 0)
+            return new CassandraResultSetWrapper().SetFail(EDbError.Command);
+
+        if (!IsValidSession || _session == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || _session == null)
+                return new CassandraResultSetWrapper().SetFail(EDbError.Connection);
+        }
+
+        try
+        {
+            string colList = string.Join(", ", columns);
+            string placeholders = string.Join(", ", Enumerable.Repeat("?", columns.Count));
+            string cql = $"INSERT INTO {tableName} ({colList}) VALUES ({placeholders})";
+            PreparedStatement prepared = await _session.PrepareAsync(cql).ConfigureAwait(false);
+
+            int concurrency = Math.Max(1, Math.Min(maxDegreeOfParallelism, rows.Count));
+            using var gate = new SemaphoreSlim(concurrency, concurrency);
+            var tasks = new Task[rows.Count];
+
+            for (int r = 0; r < rows.Count; r++)
+            {
+                object?[] rowValues = rows[r];
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                tasks[r] = ExecuteBoundRowAsync(_session, prepared, rowValues, gate);
+            }
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+
+            if (_resultSetPool != null)
+            {
+                var wrapper = _resultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => _resultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new CassandraResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return new CassandraResultSetWrapper().SetFail(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    private static async Task ExecuteBoundRowAsync(
+        ISession session,
+        PreparedStatement prepared,
+        object?[] rowValues,
+        SemaphoreSlim gate)
+    {
+        try
+        {
+            BoundStatement bound = prepared.Bind(rowValues);
+            await session.ExecuteAsync(bound).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     // protected override async ValueTask DisposeAsyncCore()
     // {
     //     await DisconnectAsync().ConfigureAwait(false);

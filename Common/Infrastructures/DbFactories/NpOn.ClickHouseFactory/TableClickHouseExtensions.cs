@@ -79,19 +79,25 @@ public static class TableClickHouseExtensions
 
         var fallbackParameters = new List<INpOnDbCommandParam>();
         var fallbackSql = new StringBuilder();
+        fallbackSql.Append($"INSERT INTO {tableName} (\"{string.Join("\",\"", fallbackColumns)}\") VALUES ");
         int fallbackParamCounter = 0;
+        bool firstFallbackRow = true;
 
         foreach (var rowWrapper in rowWrappers.Values)
         {
             if (rowWrapper == null) continue;
             var row = rowWrapper.GetRowWrapper();
-            var valueParams = new List<string>(fallbackColumns.Count);
+            if (!firstFallbackRow) fallbackSql.Append(", ");
+            firstFallbackRow = false;
+            fallbackSql.Append('(');
 
-            foreach (var colName in fallbackColumns)
+            for (int c = 0; c < fallbackColumns.Count; c++)
             {
-                valueParams.Add($"@p{fallbackParamCounter}");
+                if (c > 0) fallbackSql.Append(',');
+                var colName = fallbackColumns[c];
+                fallbackSql.Append($"@p{fallbackParamCounter}");
                 row.TryGetValue(colName, out var cell);
-                
+
                 fallbackParameters.Add(new NpOnDbCommandParam<EClickHouseDbType>
                 {
                     ParamName = $"p{fallbackParamCounter++}",
@@ -100,9 +106,13 @@ public static class TableClickHouseExtensions
                 });
             }
 
-            fallbackSql.Append($"INSERT INTO {tableName} (\"{string.Join("\",\"", fallbackColumns)}\") VALUES ({string.Join(",", valueParams)}); ");
+            fallbackSql.Append(')');
         }
 
+        if (firstFallbackRow)
+            return (string.Empty, fallbackParameters);
+
+        fallbackSql.Append(';');
         return (fallbackSql.ToString(), fallbackParameters);
     }
 

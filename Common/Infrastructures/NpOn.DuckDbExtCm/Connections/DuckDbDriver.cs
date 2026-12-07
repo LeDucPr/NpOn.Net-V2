@@ -221,6 +221,221 @@ public class DuckDbDriver : NpOnDbDriver
         }
     }
 
+    /// <summary>
+    /// High-throughput DuckDB native C++ vectorized bulk ingestion via <see cref="DuckDBAppender"/>.
+    /// Streams millions of rows/sec directly into DuckDB tables bypassing SQL parsing.
+    /// Note: DuckDB Appender writes columns in table definition order.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkInsertAsync(
+        string tableName,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        try
+        {
+            using var appender = Connection.CreateAppender(tableName);
+            for (int r = 0; r < rows.Count; r++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var row = appender.CreateRow();
+                var values = rows[r];
+                for (int c = 0; c < values.Length; c++)
+                {
+                    AppendTypedValue(row, values[c]);
+                }
+                row.EndRow();
+            }
+            appender.Close();
+
+            if (ResultSetPool != null)
+            {
+                var wrapper = ResultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new DuckDbResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    /// <summary>
+    /// High-throughput atomic DuckDB Native Bulk MERGE (UPSERT):
+    /// Creates a TEMP staging table, streams rows via DuckDBAppender, and executes INSERT OR REPLACE INTO target.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkMergeAsync(
+        string tableName,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                return CreateFailResult(EDbError.Connection);
+        }
+
+        string stagingTable = $"_npon_stg_{Guid.NewGuid():N}";
+        try
+        {
+            await using (var createCmd = Connection.CreateCommand())
+            {
+                createCmd.CommandText = $"CREATE TEMP TABLE {stagingTable} AS SELECT * FROM {tableName} WHERE 1 = 0;";
+                await createCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            using (var appender = Connection.CreateAppender(stagingTable))
+            {
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var row = appender.CreateRow();
+                    var values = rows[r];
+                    for (int c = 0; c < values.Length; c++)
+                    {
+                        AppendTypedValue(row, values[c]);
+                    }
+                    row.EndRow();
+                }
+                appender.Close();
+            }
+
+            await using (var mergeCmd = Connection.CreateCommand())
+            {
+                mergeCmd.CommandText = $"INSERT OR REPLACE INTO {tableName} SELECT * FROM {stagingTable}; DROP TABLE {stagingTable};";
+                await mergeCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (ResultSetPool != null)
+            {
+                var wrapper = ResultSetPool.Get();
+                wrapper.Reset();
+                wrapper.SetSuccess();
+                wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+                return wrapper;
+            }
+
+            var result = new DuckDbResultSetWrapper();
+            result.SetSuccess();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (IsValidSession && Connection != null)
+                {
+                    await using var cleanup = Connection.CreateCommand();
+                    cleanup.CommandText = $"DROP TABLE IF EXISTS {stagingTable};";
+                    await cleanup.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Ignore temp cleanup errors
+            }
+            return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    private static void AppendTypedValue(IDuckDBAppenderRow row, object? val)
+    {
+        switch (val)
+        {
+            case null or DBNull:
+                row.AppendNullValue();
+                break;
+            case bool b:
+                row.AppendValue(b);
+                break;
+            case sbyte sb:
+                row.AppendValue(sb);
+                break;
+            case byte by:
+                row.AppendValue(by);
+                break;
+            case short s:
+                row.AppendValue(s);
+                break;
+            case ushort us:
+                row.AppendValue(us);
+                break;
+            case int i:
+                row.AppendValue(i);
+                break;
+            case uint ui:
+                row.AppendValue(ui);
+                break;
+            case long l:
+                row.AppendValue(l);
+                break;
+            case ulong ul:
+                row.AppendValue(ul);
+                break;
+            case float f:
+                row.AppendValue(f);
+                break;
+            case double d:
+                row.AppendValue(d);
+                break;
+            case decimal dec:
+                row.AppendValue(dec);
+                break;
+            case string str:
+                row.AppendValue(str);
+                break;
+            case Guid g:
+                row.AppendValue(g);
+                break;
+            case DateTime dt:
+                row.AppendValue(dt);
+                break;
+            case DateOnly dOnly:
+                row.AppendValue(dOnly);
+                break;
+            case TimeOnly tOnly:
+                row.AppendValue(tOnly);
+                break;
+            case byte[] bytes:
+                row.AppendValue(bytes);
+                break;
+            case Enum e:
+                row.AppendValue(Convert.ToInt32(e));
+                break;
+            default:
+                row.AppendValue(val.ToString());
+                break;
+        }
+    }
+
     private static (string CommandText, List<INpOnDbCommandParam>? Parameters) CommandCustomBuilder(
         IBaseNpOnDbCommand? command)
     {

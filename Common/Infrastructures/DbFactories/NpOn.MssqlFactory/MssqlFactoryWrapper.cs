@@ -1,3 +1,4 @@
+using Common.Extensions.NpOn.BaseDbFactory.Bulk;
 using Common.Extensions.NpOn.BaseDbFactory.Generics;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
@@ -41,11 +42,19 @@ public class MssqlFactoryWrapper : BaseDbFactoryWrapper, IMssqlFactoryWrapper, I
 
     #region Implement
 
+    private const int BulkCopyAutoThreshold = 10;
+
     public async Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
         where T : BaseDomain
     {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count >= BulkCopyAutoThreshold)
+        {
+            return await BulkCopy(list, isUseDefaultWhenNull).ConfigureAwait(false);
+        }
+
         (string commandText, List<SqlParameter> parameters) =
-            GetParams(domains, ERepositoryAction.Add, isUseDefaultWhenNull);
+            GetParams(list, ERepositoryAction.Add, isUseDefaultWhenNull);
 
         INpOnDbCommand dbCommand = new NpOnDbCommand(DbType, commandText, parameters.Cast<INpOnDbCommandParam>().ToList());
         return await ExecuteAsync(dbCommand);
@@ -64,8 +73,18 @@ public class MssqlFactoryWrapper : BaseDbFactoryWrapper, IMssqlFactoryWrapper, I
     public async Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
         where T : BaseDomain
     {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count >= BulkCopyAutoThreshold)
+        {
+            var schema = BulkDomainRowExtractor.GetOrCompileSchema(list[0].GetType());
+            if (schema.PrimaryKeyColumns.Length > 0)
+            {
+                return await BulkMerge(list, isUseDefaultWhenNull).ConfigureAwait(false);
+            }
+        }
+
         (string commandText, List<SqlParameter> parameters) =
-            GetParams(domains, ERepositoryAction.Merge, isUseDefaultWhenNull);
+            GetParams(list, ERepositoryAction.Merge, isUseDefaultWhenNull);
 
         INpOnDbCommand dbCommand = new NpOnDbCommand(DbType, commandText, parameters.Cast<INpOnDbCommandParam>().ToList());
         return await ExecuteAsync(dbCommand);
@@ -125,5 +144,69 @@ public class MssqlFactoryWrapper : BaseDbFactoryWrapper, IMssqlFactoryWrapper, I
         };
 
         return new NpOnDbCommand(DbType, commandText, parameters.Cast<INpOnDbCommandParam>().ToList());
+    }
+
+    public async Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName)
+    {
+        if (table.NameToIndexMap == null || table.RawData == null)
+            throw new ArgumentException("Table must provide fast-path NameToIndexMap and RawData for BulkCopy.");
+
+        var columns = table.NameToIndexMap.OrderBy(k => k.Value).Select(k => k.Key).ToList();
+        var rawData = table.RawData;
+
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is MssqlDriver mssqlDriver)
+            {
+                return await mssqlDriver.BulkCopyAsync(tableName, columns, rawData).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException("Connection is not a valid MSSQL connection.");
+        });
+    }
+
+    public async Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
+        where T : BaseDomain
+    {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count == 0)
+            return null;
+
+        var (tableName, columnNames, rows) = BulkDomainRowExtractor.Extract(
+            list,
+            isUseDefaultWhenNull: isUseDefaultWhenNull,
+            coalesceNullStringsToEmpty: false,
+            pruneAllDefaultColumns: !isUseDefaultWhenNull);
+
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is MssqlDriver mssqlDriver)
+            {
+                return await mssqlDriver.BulkCopyAsync(tableName, columnNames, rows).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException("Connection is not a valid MSSQL connection.");
+        });
+    }
+
+    public async Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
+        where T : BaseDomain
+    {
+        List<T> list = domains is List<T> existing ? existing : domains.ToList();
+        if (list.Count == 0)
+            return null;
+
+        var (tableName, columnNames, pkColumns, rows) = BulkDomainRowExtractor.ExtractWithKeys(
+            list,
+            isUseDefaultWhenNull: isUseDefaultWhenNull,
+            coalesceNullStringsToEmpty: false,
+            pruneAllDefaultColumns: !isUseDefaultWhenNull);
+
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is MssqlDriver mssqlDriver)
+            {
+                return await mssqlDriver.BulkMergeAsync(tableName, columnNames, pkColumns, rows).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException("Connection is not a valid MSSQL connection.");
+        });
     }
 }

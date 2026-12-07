@@ -29,7 +29,7 @@ public sealed class TrackerLogPartitionedQueue : ITrackerLogIngestionQueue
         _errorChannel = Channel.CreateBounded<SystemLog>(new BoundedChannelOptions(TrackerLogPartitionChannelOptions.ErrorCap)
         {
             FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
+            SingleReader = false,
             SingleWriter = false,
             AllowSynchronousContinuations = false
         });
@@ -37,7 +37,7 @@ public sealed class TrackerLogPartitionedQueue : ITrackerLogIngestionQueue
         _warningChannel = Channel.CreateBounded<SystemLog>(new BoundedChannelOptions(TrackerLogPartitionChannelOptions.WarningCap)
         {
             FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
+            SingleReader = false,
             SingleWriter = false,
             AllowSynchronousContinuations = false
         });
@@ -46,7 +46,7 @@ public sealed class TrackerLogPartitionedQueue : ITrackerLogIngestionQueue
             new BoundedChannelOptions(TrackerLogPartitionChannelOptions.NormalCap)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
-                SingleReader = true,
+                SingleReader = false,
                 SingleWriter = false,
                 AllowSynchronousContinuations = false
             },

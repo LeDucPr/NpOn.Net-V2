@@ -13,4 +13,7 @@ public interface IClickHouseFactoryWrapper : IDbFactoryWrapper, IBaseDbCommandBu
     Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
     Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain;
     Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand);
+    Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
+    Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName);
+    Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
 }

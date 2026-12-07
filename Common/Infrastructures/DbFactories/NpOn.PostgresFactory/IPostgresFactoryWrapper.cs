@@ -14,4 +14,6 @@ public interface IPostgresFactoryWrapper : IDbFactoryWrapper, IBaseDbCommandBuil
     Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain;
     Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand);
     Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName);
+    Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
+    Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
 }

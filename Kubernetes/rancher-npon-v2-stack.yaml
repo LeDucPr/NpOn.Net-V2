@@ -1,0 +1,2108 @@
+# ==============================================================================
+# NpOn.Net-V2 Standardized Rancher k3s Full Stack Manifest (namespace: npon-v2)
+# Includes:
+#   - Base Namespace, Shared ConfigMap & Secrets (Inter-service JWT Auth)
+#   - Infrastructure: PostgreSQL 18, ClickHouse, Dragonfly, RabbitMQ,
+#     Redpanda Kafka + SASL Init Job + Redpanda Console (LB :8001),
+#     Prometheus (LB :9090), Grafana (LB :3000) with Prometheus + ClickHouse
+#     datasources & NpOn Tracker 3-Partition Dashboard
+#   - Microservices (Direct K8s DNS, imagePullPolicy: Never):
+#     general-service (:40000), account-service (:40004),
+#     tracker-service (gRPC :40003, metrics :40013),
+#     sso-controller (LB :14023, :15023)
+# ==============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: npon-v2
+  labels:
+    app.kubernetes.io/part-of: npon-net-v2
+---
+# ==============================================================================
+# 1. SHARED CONFIGURATION & SECRETS
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: npon-common-config
+  namespace: npon-v2
+data:
+  TZ: "Asia/Ho_Chi_Minh"
+  IsDevEnvironment: "false"
+  IsUseDataProtectionAutomaticKeyGeneration: "true"
+  IsAutomaticKeyGeneration: "true"
+  IsUseGrpcStandardMode: "true"
+  IsUseEnableUnencryptedMode: "true"
+  InterServiceAuthMode: "Jwt"
+  InterServiceRequireAuth: "true"
+  InterServiceUseMTLS: "false"
+  InterServiceServiceMeshTrustDomain: "cluster.local"
+  InterServiceTrustedProxyIps: "127.0.0.1,::1"
+  InterServiceTokenLifetimeMinutes: "60"
+  InterServiceKeyRotationMinutes: "360"
+  GrpcMaxMessageSizeBytes: "31457280"
+  GrpcTimeoutSeconds: "60"
+  GrpcMaxConnectionsPerServer: "128"
+  KeepAlivePingDelaySeconds: "60"
+  KeepAlivePingTimeoutSeconds: "30"
+  DnsResolverFactory: "60"
+  WorkerThreadMin: "2500"
+  CookieDomain: ".npon_v2"
+  CookieAuthenName: "NpOn"
+  PostgresConnectionNumber: "100"
+  ConnectionNumber: "100"
+  RedisConnectionNumber: "200"
+  ClickhouseConnectionNumber: "100"
+  IsUseMiddlewareLogger: "true"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: npon-interservice-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  InterServiceSecretKey: "NpOn-InterService-Secret-Key-2024-Change-In-Production"
+  JwtTokensKey: "h987HG&H&G$T*h*8Yo8Y!&iy8ttg*I$%U_YhKJ$#uG8Q7T_G^87!G@H9QN87*tyh&H$uM!iy$G7_68Rf&$*hY97^8Hu_iYG8!67GFtfG87TG*&^tKioGTK"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  POSTGRES_USER: "postgres"
+  POSTGRES_PASSWORD: "password"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: clickhouse-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  CLICKHOUSE_USER: "default"
+  CLICKHOUSE_PASSWORD: "password"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dragonfly-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  REDIS_PASSWORD: "NpOn.Net-V2_Dragonfly"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rabbitmq-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  RABBITMQ_DEFAULT_USER: "rabbitmq"
+  RABBITMQ_DEFAULT_PASS: "password"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: redpanda-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  REDPANDA_ADMIN_USER: "npon_admin"
+  REDPANDA_ADMIN_PASSWORD: "npon_admin_pass"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-secret
+  namespace: npon-v2
+type: Opaque
+stringData:
+  GF_SECURITY_ADMIN_USER: "npon_grafana"
+  GF_SECURITY_ADMIN_PASSWORD: "npon_grafana_pass"
+---
+# ==============================================================================
+# 2. INFRASTRUCTURE — DATABASES (PostgreSQL & ClickHouse)
+# ==============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: npon-v2
+  labels:
+    app: postgres
+    npon.layer: infra
+spec:
+  type: ClusterIP
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+  selector:
+    app: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: npon-v2
+  labels:
+    app: postgres
+    npon.layer: infra
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+        npon.layer: infra
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              value: "np_on_db"
+            - name: TZ
+              value: "Asia/Ho_Chi_Minh"
+          args:
+            - "-c"
+            - "max_connections=300"
+            - "-c"
+            - "shared_buffers=256MB"
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: npon-v2
+  labels:
+    app: clickhouse
+    npon.layer: infra
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8123
+      targetPort: 8123
+    - name: native
+      port: 9000
+      targetPort: 9000
+  selector:
+    app: clickhouse
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  namespace: npon-v2
+  labels:
+    app: clickhouse
+    npon.layer: infra
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+        npon.layer: infra
+    spec:
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8123
+              name: http
+            - containerPort: 9000
+              name: native
+          env:
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-secret
+                  key: CLICKHOUSE_USER
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-secret
+                  key: CLICKHOUSE_PASSWORD
+            - name: CLICKHOUSE_DB
+              value: "np_on_db"
+            - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+              value: "1"
+            - name: TZ
+              value: "UTC"
+          volumeMounts:
+            - name: clickhouse-data
+              mountPath: /var/lib/clickhouse
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "4Gi"
+  volumeClaimTemplates:
+    - metadata:
+        name: clickhouse-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
+---
+# ==============================================================================
+# 3. INFRASTRUCTURE — CACHE & MESSAGING (Dragonfly, RabbitMQ, Redpanda Kafka)
+# ==============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: dragonfly
+  namespace: npon-v2
+  labels:
+    app: dragonfly
+    npon.layer: infra
+spec:
+  type: ClusterIP
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+  selector:
+    app: dragonfly
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dragonfly
+  namespace: npon-v2
+  labels:
+    app: dragonfly
+    npon.layer: infra
+spec:
+  serviceName: dragonfly
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dragonfly
+  template:
+    metadata:
+      labels:
+        app: dragonfly
+        npon.layer: infra
+    spec:
+      containers:
+        - name: dragonfly
+          image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 6379
+              name: redis
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dragonfly-secret
+                  key: REDIS_PASSWORD
+            - name: DFLY_requirepass
+              valueFrom:
+                secretKeyRef:
+                  name: dragonfly-secret
+                  key: REDIS_PASSWORD
+          args:
+            - "--logtostderr"
+            - "--requirepass=$(REDIS_PASSWORD)"
+            - "--cache_mode=true"
+            - "--maxmemory=1536mb"
+            - "--proactor_threads=4"
+            - "--dir=/data"
+            - "--snapshot_cron=*/5 * * * *"
+          volumeMounts:
+            - name: dragonfly-data
+              mountPath: /data
+          readinessProbe:
+            tcpSocket:
+              port: 6379
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 6379
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+  volumeClaimTemplates:
+    - metadata:
+        name: dragonfly-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: npon-v2
+  labels:
+    app: rabbitmq
+    npon.layer: infra
+spec:
+  type: ClusterIP
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+    - name: management
+      port: 15672
+      targetPort: 15672
+  selector:
+    app: rabbitmq
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  namespace: npon-v2
+  labels:
+    app: rabbitmq
+    npon.layer: infra
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+        npon.layer: infra
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:3-management
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5672
+              name: amqp
+            - containerPort: 15672
+              name: management
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: RABBITMQ_DEFAULT_USER
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: RABBITMQ_DEFAULT_PASS
+          volumeMounts:
+            - name: rabbitmq-data
+              mountPath: /var/lib/rabbitmq
+          readinessProbe:
+            tcpSocket:
+              port: 5672
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 5672
+            initialDelaySeconds: 25
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "384Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+  volumeClaimTemplates:
+    - metadata:
+        name: rabbitmq-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redpanda
+  namespace: npon-v2
+  labels:
+    app: redpanda
+    npon.layer: infra
+spec:
+  type: ClusterIP
+  ports:
+    - name: kafka-internal
+      port: 9092
+      targetPort: 9092
+    - name: kafka-external
+      port: 19092
+      targetPort: 19092
+    - name: admin
+      port: 9644
+      targetPort: 9644
+  selector:
+    app: redpanda
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redpanda
+  namespace: npon-v2
+  labels:
+    app: redpanda
+    npon.layer: infra
+spec:
+  serviceName: redpanda
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redpanda
+  template:
+    metadata:
+      labels:
+        app: redpanda
+        npon.layer: infra
+    spec:
+      containers:
+        - name: redpanda
+          image: docker.redpanda.com/redpandadata/redpanda:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - redpanda
+            - start
+            - --overprovisioned
+            - --smp
+            - "1"
+            - --memory
+            - "1G"
+            - --reserve-memory
+            - "0M"
+            - --node-id
+            - "0"
+            - --check=false
+            - --set
+            - redpanda.enable_sasl=true
+            - --set
+            - redpanda.superusers=["npon_admin"]
+            - --kafka-addr
+            - "PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092"
+            - --advertise-kafka-addr
+            - "PLAINTEXT://redpanda.npon-v2.svc.cluster.local:9092,OUTSIDE://redpanda.npon-v2.svc.cluster.local:19092"
+          ports:
+            - containerPort: 9092
+              name: kafka-internal
+            - containerPort: 19092
+              name: kafka-external
+            - containerPort: 9644
+              name: admin
+          volumeMounts:
+            - name: redpanda-data
+              mountPath: /var/lib/redpanda/data
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 9644
+            initialDelaySeconds: 8
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 9644
+            initialDelaySeconds: 25
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "1500m"
+              memory: "2Gi"
+  volumeClaimTemplates:
+    - metadata:
+        name: redpanda-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redpanda-init
+  namespace: npon-v2
+  labels:
+    app: redpanda-init
+    npon.layer: infra
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app: redpanda-init
+        npon.layer: infra
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: redpanda-init
+          image: docker.redpanda.com/redpandadata/redpanda:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: REDPANDA_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: redpanda-secret
+                  key: REDPANDA_ADMIN_USER
+            - name: REDPANDA_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: redpanda-secret
+                  key: REDPANDA_ADMIN_PASSWORD
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while ! rpk cluster health --api-urls redpanda.npon-v2.svc.cluster.local:9644; do
+                sleep 2
+              done
+              rpk acl user create "${REDPANDA_ADMIN_USER}" -p "${REDPANDA_ADMIN_PASSWORD}" \
+                --api-urls redpanda.npon-v2.svc.cluster.local:9644 \
+                --mechanism SCRAM-SHA-256 || true
+              sleep 2
+              rpk topic create npon.logs.error npon.logs.warning npon.logs.normal NpOn_V2.AccountService \
+                -X brokers=redpanda.npon-v2.svc.cluster.local:9092 \
+                -X user="${REDPANDA_ADMIN_USER}" \
+                -X pass="${REDPANDA_ADMIN_PASSWORD}" \
+                -X sasl.mechanism=SCRAM-SHA-256 || true
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redpanda-console-config
+  namespace: npon-v2
+data:
+  config.yml: |
+    kafka:
+      brokers: ["redpanda.npon-v2.svc.cluster.local:9092"]
+      sasl:
+        enabled: true
+        username: npon_admin
+        password: npon_admin_pass
+        mechanism: SCRAM-SHA-256
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redpanda-console
+  namespace: npon-v2
+  labels:
+    app: redpanda-console
+    npon.layer: infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redpanda-console
+  template:
+    metadata:
+      labels:
+        app: redpanda-console
+        npon.layer: infra
+    spec:
+      containers:
+        - name: redpanda-console
+          image: docker.redpanda.com/redpandadata/console:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: CONFIG_FILEPATH
+              value: "/etc/redpanda-console/config.yml"
+          volumeMounts:
+            - name: console-config
+              mountPath: /etc/redpanda-console
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: console-config
+          configMap:
+            name: redpanda-console-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redpanda-console
+  namespace: npon-v2
+  labels:
+    app: redpanda-console
+    npon.layer: infra
+spec:
+  type: LoadBalancer
+  ports:
+    - name: http
+      port: 8001
+      targetPort: 8080
+  selector:
+    app: redpanda-console
+---
+# ==============================================================================
+# 4. INFRASTRUCTURE — OBSERVABILITY (Prometheus + Grafana)
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-prometheus-config
+  namespace: npon-v2
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 10s
+      scrape_timeout: 5s
+      evaluation_interval: 10s
+      external_labels:
+        cluster: 'npon-v2-k3s'
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ['alertmanager.npon-v2.svc.cluster.local:9093']
+    rule_files:
+      - "/etc/prometheus/rules/*.yml"
+    scrape_configs:
+      - job_name: 'prometheus'
+        scrape_interval: 5s
+        static_configs:
+          - targets: ['localhost:9090']
+      - job_name: 'tracker-service'
+        metrics_path: /metrics
+        scrape_interval: 5s
+        static_configs:
+          - targets: ['tracker-service.npon-v2.svc.cluster.local:40013']
+            labels:
+              service: 'tracker-service'
+      - job_name: 'redpanda'
+        scrape_interval: 10s
+        static_configs:
+          - targets: ['redpanda.npon-v2.svc.cluster.local:9644']
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-prometheus-rules
+  namespace: npon-v2
+data:
+  tracker-alerts.yml: |
+    groups:
+      - name: npon-tracker-log-alerts
+        rules:
+          - alert: HighTrackerErrorRate
+            expr: sum(rate(npon_tracker_logs_ingested_total{severity_bucket="error"}[5m])) > 10
+            for: 2m
+            labels:
+              severity: warning
+              service: tracker-service
+            annotations:
+              summary: "High error log ingestion rate on TrackerService"
+              description: "TrackerService error-partition ingestion rate exceeded 10 logs/sec for 2 minutes (current: {{ $value }})."
+          - alert: TrackerErrorLogsDropped
+            expr: npon_tracker_logs_dropped_total{severity_bucket="error"} > 0
+            for: 0m
+            labels:
+              severity: critical
+              service: tracker-service
+            annotations:
+              summary: "Error partition logs dropped in TrackerService"
+              description: "TrackerService dropped error-partition logs (npon_tracker_logs_dropped_total{severity_bucket=\"error\"}={{ $value }})."
+          - alert: TrackerErrorQueueBacklog
+            expr: npon_tracker_queue_depth{severity_bucket="error"} > 5000
+            for: 1m
+            labels:
+              severity: warning
+              service: tracker-service
+            annotations:
+              summary: "TrackerService error queue backlog exceeded 5000"
+              description: "TrackerService error-partition channel depth is {{ $value }} (> 5000) for over 1 minute."
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: npon-v2
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: npon-v2
+  labels:
+    app: prometheus
+    npon.layer: infra
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+        npon.layer: infra
+    spec:
+      initContainers:
+        - name: fix-permissions
+          image: busybox:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "chown -R 65534:65534 /prometheus"]
+          volumeMounts:
+            - name: data
+              mountPath: /prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config.file=/etc/prometheus/prometheus.yml"
+            - "--storage.tsdb.path=/prometheus"
+            - "--web.enable-lifecycle"
+          ports:
+            - containerPort: 9090
+              name: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus/prometheus.yml
+              subPath: prometheus.yml
+            - name: rules
+              mountPath: /etc/prometheus/rules
+            - name: data
+              mountPath: /prometheus
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+      volumes:
+        - name: config
+          configMap:
+            name: monitoring-prometheus-config
+        - name: rules
+          configMap:
+            name: monitoring-prometheus-rules
+        - name: data
+          persistentVolumeClaim:
+            claimName: prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: npon-v2
+  labels:
+    app: prometheus
+    npon.layer: infra
+spec:
+  type: LoadBalancer
+  ports:
+    - name: http
+      port: 9090
+      targetPort: 9090
+  selector:
+    app: prometheus
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-datasources
+  namespace: npon-v2
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.npon-v2.svc.cluster.local:9090
+        isDefault: true
+        editable: true
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki.npon-v2.svc.cluster.local:3100
+        editable: true
+      - name: ClickHouse
+        uid: clickhouse
+        type: grafana-clickhouse-datasource
+        access: proxy
+        jsonData:
+          defaultDatabase: np_on_db
+          port: 9000
+          protocol: native
+          server: clickhouse.npon-v2.svc.cluster.local
+          username: default
+        secureJsonData:
+          password: password
+        editable: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-dashboards-provider
+  namespace: npon-v2
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: 'NpOn Observability'
+        orgId: 1
+        folder: 'NpOn.Net-V2'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards
+          foldersFromFilesStructure: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-tracker-dashboard
+  namespace: npon-v2
+data:
+  npon-tracker-logs-dashboard.json: |
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "-- Grafana --"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "description": "NpOn.Net-V2 TrackerService 3-Partition (Error/Warning/Normal) Async Ingestion, Prometheus Pipeline Metrics, and ClickHouse Partitioned System Log Analytics",
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "id": null,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+          "id": 1,
+          "title": "Pipeline Health & Partition Overview",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
+          "id": 2,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(npon_tracker_logs_ingested_total[5m]))",
+              "legendFormat": "Ingested/s",
+              "refId": "A"
+            }
+          ],
+          "title": "Total Ingestion Rate",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1000 },
+                  { "color": "red", "value": 5000 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
+          "id": 3,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_tracker_queue_depth{severity_bucket=\"error\"})",
+              "legendFormat": "Error Queue Depth",
+              "refId": "A"
+            }
+          ],
+          "title": "Error Partition Queue Depth",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
+          "id": 4,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_tracker_logs_dropped_total{severity_bucket=\"error\"})",
+              "legendFormat": "Error Logs Dropped",
+              "refId": "A"
+            }
+          ],
+          "title": "Error Logs Dropped (Alert > 0)",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "mappings": [],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+          "id": 5,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "justifyMode": "auto",
+            "orientation": "auto",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(npon_tracker_logs_persisted_total[5m]))",
+              "legendFormat": "Persisted/s",
+              "refId": "A"
+            }
+          ],
+          "title": "Total Persisted Rate",
+          "type": "stat"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+          "id": 6,
+          "title": "3-Partition Ingestion, Queue Depth, Drops & Flush Latency",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "unit": "ops"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+          "id": 7,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket) (rate(npon_tracker_logs_ingested_total{severity_bucket=~\"$severity_bucket\"}[1m]))",
+              "legendFormat": "{{severity_bucket}} ingested/s",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket, category) (rate(npon_tracker_logs_ingested_total{severity_bucket=~\"$severity_bucket\"}[1m]))",
+              "legendFormat": "{{severity_bucket}} / {{category}}",
+              "refId": "B"
+            }
+          ],
+          "title": "Error / Warning / Normal Ingestion Rate",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 25,
+                "lineInterpolation": "stepAfter",
+                "lineWidth": 2,
+                "showPoints": "never",
+                "thresholdsStyle": { "mode": "line" }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 5000 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "blue", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+          "id": 8,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_queue_depth{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} queue depth",
+              "refId": "A"
+            }
+          ],
+          "title": "Queue Depth per Severity Partition",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60,
+                "lineWidth": 1,
+                "showPoints": "never"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "yellow", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+          "id": 9,
+          "options": {
+            "legend": { "calcs": ["sum", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket) (increase(npon_tracker_logs_dropped_total{severity_bucket=~\"$severity_bucket\"}[5m]))",
+              "legendFormat": "{{severity_bucket}} dropped (5m)",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_logs_dropped_total{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} cumulative dropped",
+              "refId": "B"
+            }
+          ],
+          "title": "Dropped Logs per Partition",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "ms"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*flushes/s.*" },
+                "properties": [
+                  { "id": "unit", "value": "ops" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+          "id": 10,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_batch_flush_duration_ms{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} batch flush duration (ms)",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "rate(npon_tracker_batch_flush_count_total{severity_bucket=~\"$severity_bucket\"}[5m])",
+              "legendFormat": "{{severity_bucket}} flushes/s",
+              "refId": "B"
+            }
+          ],
+          "title": "Batch Flush Duration (ms) & Flush Throughput",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+          "id": 11,
+          "title": "ClickHouse Partitioned Analytics (mv_system_log_1m_stats & system_log)",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Queries mv_system_log_1m_stats SummingMergeTree materialized view grouped by minute and severity_bucket partition.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 23 },
+          "id": 12,
+          "options": {
+            "legend": { "calcs": ["sum", "mean", "max"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 0,
+              "queryType": "timeseries",
+              "rawSql": "SELECT\n    bucket_minute AS time,\n    concat('severity=', toString(severity_bucket), ' service=', service_name) AS metric,\n    sum(total_count) AS log_count,\n    sum(error_count) AS error_count,\n    sum(warning_count) AS warning_count\nFROM np_on_db.mv_system_log_1m_stats\nWHERE $__timeFilter(bucket_minute)\nGROUP BY time, severity_bucket, service_name\nORDER BY time ASC",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse 1m Stats by Severity Partition (mv_system_log_1m_stats)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Queries system_log partitioned by (toYYYYMM(created_at), severity_bucket) for recent Error (3) and Warning (2) events.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": true
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 23 },
+          "id": 13,
+          "options": {
+            "cellHeight": "sm",
+            "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false },
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    created_at,\n    severity_bucket,\n    service_name,\n    action_name,\n    status_code,\n    round(duration_ms, 2) AS duration_ms,\n    trace_id,\n    query_code,\n    error_code,\n    error_message,\n    client_ip\nFROM np_on_db.system_log\nWHERE severity_bucket IN (2, 3)\n  AND $__timeFilter(created_at)\nORDER BY created_at DESC\nLIMIT 100",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse Recent Error & Warning Logs (system_log)",
+          "type": "table"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Inspects physical ClickHouse partition sizes for system_log partitioned by (toYYYYMM(created_at), severity_bucket).",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": false
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 6, "w": 24, "x": 0, "y": 31 },
+          "id": 14,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    partition,\n    sum(rows) AS total_rows,\n    formatReadableSize(sum(bytes_on_disk)) AS compressed_size,\n    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,\n    round(sum(data_uncompressed_bytes) / greatest(sum(bytes_on_disk), 1), 2) AS compression_ratio,\n    count() AS active_parts\nFROM system.parts\nWHERE database = 'np_on_db'\n  AND table = 'system_log'\n  AND active = 1\nGROUP BY partition\nORDER BY partition DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse Physical Partitions & ZSTD Compression Ratio (system_log)",
+          "type": "table"
+        }
+      ],
+      "refresh": "15s",
+      "schemaVersion": 39,
+      "style": "dark",
+      "tags": ["npon", "tracker", "clickhouse", "prometheus", "observability"],
+      "templating": {
+        "list": [
+          {
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "hide": 0,
+            "includeAll": true,
+            "label": "Severity Bucket",
+            "multi": true,
+            "name": "severity_bucket",
+            "options": [
+              { "selected": false, "text": "error", "value": "error" },
+              { "selected": false, "text": "warning", "value": "warning" },
+              { "selected": false, "text": "normal", "value": "normal" }
+            ],
+            "query": "error,warning,normal",
+            "skipUrlSync": false,
+            "type": "custom"
+          }
+        ]
+      },
+      "time": { "from": "now-1h", "to": "now" },
+      "timepicker": {},
+      "timezone": "Asia/Ho_Chi_Minh",
+      "title": "NpOn.Net-V2 Tracker 3-Partition Log Pipeline",
+      "uid": "npon-tracker-logs",
+      "version": 1,
+      "weekStart": ""
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: monitoring-grafana-data
+  namespace: npon-v2
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: npon-v2
+  labels:
+    app: grafana
+    npon.layer: infra
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+        npon.layer: infra
+    spec:
+      initContainers:
+        - name: fix-permissions
+          image: busybox:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "chown -R 472:472 /var/lib/grafana"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/grafana
+      containers:
+        - name: grafana
+          image: grafana/grafana:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+              name: http
+          env:
+            - name: GF_PANELS_DISABLE_SANITIZE_HTML
+              value: "true"
+            - name: GF_INSTALL_PLUGINS
+              value: "grafana-clickhouse-datasource,grafana-piechart-panel"
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_SECURITY_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secret
+                  key: GF_SECURITY_ADMIN_USER
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secret
+                  key: GF_SECURITY_ADMIN_PASSWORD
+          volumeMounts:
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources/datasources.yaml
+              subPath: datasources.yaml
+            - name: dashboards-provider
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+              subPath: dashboards.yaml
+            - name: tracker-dashboard
+              mountPath: /var/lib/grafana/dashboards/npon-tracker-logs-dashboard.json
+              subPath: npon-tracker-logs-dashboard.json
+            - name: data
+              mountPath: /var/lib/grafana
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 45
+            periodSeconds: 15
+            failureThreshold: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+      volumes:
+        - name: datasources
+          configMap:
+            name: monitoring-grafana-datasources
+        - name: dashboards-provider
+          configMap:
+            name: monitoring-grafana-dashboards-provider
+        - name: tracker-dashboard
+          configMap:
+            name: monitoring-grafana-tracker-dashboard
+        - name: data
+          persistentVolumeClaim:
+            claimName: monitoring-grafana-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: npon-v2
+  labels:
+    app: grafana
+    npon.layer: infra
+spec:
+  type: LoadBalancer
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+  selector:
+    app: grafana
+---
+# ==============================================================================
+# 5. MICROSERVICES — Direct K8s DNS + Inter-Service JWT Auth
+# ==============================================================================
+
+# --- 5.1 GeneralService (Dynamic Query Master — Port 40000 gRPC HTTP/2) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: general-service
+  namespace: npon-v2
+  labels:
+    app: general-service
+    npon.layer: microservice
+spec:
+  type: ClusterIP
+  ports:
+    - name: grpc
+      port: 40000
+      targetPort: 40000
+  selector:
+    app: general-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: general-service
+  namespace: npon-v2
+  labels:
+    app: general-service
+    npon.layer: microservice
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: general-service
+  template:
+    metadata:
+      labels:
+        app: general-service
+        npon.layer: microservice
+    spec:
+      containers:
+        - name: general-service
+          image: npon-v2-aiot-backend-generalservice:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 40000
+              name: grpc
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          env:
+            - name: AppName
+              value: "GeneralService"
+            - name: ASPNETCORE_URLS
+              value: "http://+:40000"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "40000"
+            - name: IsStartAsync
+              value: "false"
+            - name: GeneralServiceUrl
+              value: "http://general-service:40000"
+            - name: AccountServiceUrl
+              value: "http://account-service:40004"
+            - name: IsUsePostgres
+              value: "true"
+            - name: PostgresConnectionString
+              value: "Host=postgres.npon-v2.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=general;"
+            - name: ConnectionString
+              value: "Host=postgres.npon-v2.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=general;"
+            - name: IsUseRedisCache
+              value: "true"
+            - name: RedisConnectString
+              value: "dragonfly.npon-v2.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: IsUseCachingExecutionGeneralService
+              value: "true"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,GeneralService,TrackerService"
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            tcpSocket:
+              port: 40000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 40000
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2000m"
+              memory: "1Gi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+# --- 5.2 AccountService (Identity, Auth & RBAC — Port 40004 gRPC HTTP/2) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: account-service
+  namespace: npon-v2
+  labels:
+    app: account-service
+    npon.layer: microservice
+spec:
+  type: ClusterIP
+  ports:
+    - name: grpc
+      port: 40004
+      targetPort: 40004
+  selector:
+    app: account-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: account-service
+  namespace: npon-v2
+  labels:
+    app: account-service
+    npon.layer: microservice
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: account-service
+  template:
+    metadata:
+      labels:
+        app: account-service
+        npon.layer: microservice
+    spec:
+      containers:
+        - name: account-service
+          image: npon-v2-aiot-backend-accountservice:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 40004
+              name: grpc
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          env:
+            - name: AppName
+              value: "AccountService"
+            - name: ASPNETCORE_URLS
+              value: "http://+:40004"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "40004"
+            - name: IsStartAsync
+              value: "false"
+            - name: GeneralServiceUrl
+              value: "http://general-service:40000"
+            - name: AccountServiceUrl
+              value: "http://account-service:40004"
+            - name: TrackerServiceUrl
+              value: "http://tracker-service:40003"
+            - name: IsUsePostgres
+              value: "true"
+            - name: PostgresConnectionString
+              value: "Host=postgres.npon-v2.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=account;"
+            - name: ConnectionString
+              value: "Host=postgres.npon-v2.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=account;"
+            - name: IsUseRedisCache
+              value: "true"
+            - name: RedisConnectString
+              value: "dragonfly.npon-v2.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: IsUseRabbitMq
+              value: "true"
+            - name: RabbitMqConnection
+              value: "amqp://rabbitmq:password@rabbitmq:5672/"
+            - name: RabbitMqExchangeName
+              value: "NpOn_V2.AccountService"
+            - name: IsUseKafka
+              value: "true"
+            - name: KafkaConnection
+              value: "redpanda:9092"
+            - name: KafkaTopicName
+              value: "NpOn_V2.AccountService"
+            - name: SaslUsername
+              value: "npon_admin"
+            - name: SaslPassword
+              value: "npon_admin_pass"
+            - name: LoginTokenExpiresTime
+              value: "480"
+            - name: RefreshTokenExpiredTime
+              value: "16"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,GeneralService,TrackerService"
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            tcpSocket:
+              port: 40004
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 40004
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+# --- 5.3 TrackerService (3-Partition Async Logging — gRPC :40003 + Metrics :40013) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tracker-service
+  namespace: npon-v2
+  labels:
+    app: tracker-service
+    npon.layer: microservice
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: "/metrics"
+    prometheus.io/port: "40013"
+spec:
+  type: ClusterIP
+  ports:
+    - name: grpc
+      port: 40003
+      targetPort: 40003
+    - name: metrics
+      port: 40013
+      targetPort: 40013
+  selector:
+    app: tracker-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracker-service
+  namespace: npon-v2
+  labels:
+    app: tracker-service
+    npon.layer: microservice
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tracker-service
+  template:
+    metadata:
+      labels:
+        app: tracker-service
+        npon.layer: microservice
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "40013"
+    spec:
+      containers:
+        - name: tracker-service
+          image: npon-v2-aiot-backend-trackerservice:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 40003
+              name: grpc
+            - containerPort: 40013
+              name: metrics
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          env:
+            - name: AppName
+              value: "TrackerService"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "40003"
+            - name: MetricsPort
+              value: "40013"
+            - name: IsStartAsync
+              value: "true"
+            - name: GeneralServiceUrl
+              value: "http://general-service:40000"
+            - name: AccountServiceUrl
+              value: "http://account-service:40004"
+            - name: TrackerServiceUrl
+              value: "http://tracker-service:40003"
+            - name: IsUseClickhouse
+              value: "true"
+            - name: ClickHouseConnectionString
+              value: "Host=clickhouse.npon-v2.svc.cluster.local;Port=8123;User=default;Password=password;Database=np_on_db;"
+            - name: IsUseRedisCache
+              value: "true"
+            - name: RedisConnectString
+              value: "dragonfly.npon-v2.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: IsUseKafka
+              value: "true"
+            - name: KafkaConnection
+              value: "redpanda:9092"
+            - name: KafkaTopicName
+              value: "npon.logs.normal"
+            - name: SaslUsername
+              value: "npon_admin"
+            - name: SaslPassword
+              value: "npon_admin_pass"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,TrackerService"
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 40013
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 40013
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2000m"
+              memory: "1536Mi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+# --- 5.4 SSO Controller (Edge API Gateway / BFF — LB :14023 REST + :15023 Public gRPC) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sso-controller
+  namespace: npon-v2
+  labels:
+    app: sso-controller
+    npon.layer: microservice
+spec:
+  type: LoadBalancer
+  ports:
+    - name: http-rest-grpc
+      port: 14023
+      targetPort: 14023
+    - name: public-grpc
+      port: 15023
+      targetPort: 15023
+  selector:
+    app: sso-controller
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sso-controller
+  namespace: npon-v2
+  labels:
+    app: sso-controller
+    npon.layer: microservice
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sso-controller
+  template:
+    metadata:
+      labels:
+        app: sso-controller
+        npon.layer: microservice
+    spec:
+      containers:
+        - name: sso-controller
+          image: npon-v2-aiot-backend-sso:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 14023
+              name: http-rest-grpc
+            - containerPort: 15023
+              name: public-grpc
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          env:
+            - name: AppName
+              value: "SSO"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "14023"
+            - name: PublicGrpcHostPort
+              value: "15023"
+            - name: IsStartAsync
+              value: "true"
+            - name: AccountServiceUrl
+              value: "http://account-service:40004"
+            - name: TrackerServiceUrl
+              value: "http://tracker-service:40003"
+            - name: IsUseTrackerLogPipeline
+              value: "true"
+            - name: TrackerLogCapturePayload
+              value: "true"
+            - name: CORS
+              value: "*,localhost:5000"
+            - name: CorsPolicy
+              value: "NpOnCorsPolicy"
+            - name: InterServiceAllowedIdentities
+              value: "AccountService,GeneralService"
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 14023
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 14023
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}

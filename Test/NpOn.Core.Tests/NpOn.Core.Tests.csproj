@@ -42,6 +42,7 @@
     <PackageReference Include="NpOn.Neo4JExtCm" />
     <PackageReference Include="NpOn.Neo4JFactory" />
     <PackageReference Include="NpOn.YugaByteExtCm" />
+    <PackageReference Include="NpOn.YugaByteFactory" />
     <PackageReference Include="NpOn.KafkaExtCm" />
     <PackageReference Include="NpOn.ZeroMqExtCm" />
     <PackageReference Include="NpOn.MinIoExtCm" />

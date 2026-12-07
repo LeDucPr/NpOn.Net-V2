@@ -3,6 +3,7 @@ using ClickHouse.Client;
 using ClickHouse.Client.ADO;
 using ClickHouse.Client.ADO.Parameters;
 using ClickHouse.Client.ADO.Readers;
+using ClickHouse.Client.Copy;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
@@ -53,6 +54,7 @@ public class ClickHouseDriver : NpOnDbDriver
         }
 
         Connection = new ClickHouseConnection(Option.ConnectionString);
+        Connection.SetFormDataParameters(true);
         await Connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         Version = Connection.ServerVersion.AsEmptyString();
@@ -96,6 +98,56 @@ public class ClickHouseDriver : NpOnDbDriver
             return CreateFailResult(EDbError.Command);
 
         return await ExecuteReaderInternalAsync(commandText, parameters, null, command.IsFetchKeyInfo);
+    }
+
+    /// <summary>
+    /// High-throughput ClickHouse Native RowBinary bulk copy (zero SQL parameter parsing overhead).
+    /// Streams thousands of rows in a single binary HTTP POST body.
+    /// </summary>
+    public async Task<INpOnWrapperResult> BulkInsertAsync(
+        string tableName,
+        IReadOnlyList<string> columnNames,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || columnNames.Count == 0 || rows.Count == 0)
+            return CreateFailResult(EDbError.Command);
+
+        if (!IsValidSession) await ConnectAsync(cancellationToken).ConfigureAwait(false);
+        if (!IsValidSession || Connection == null) return CreateFailResult(EDbError.Connection);
+
+        try
+        {
+            using var bulkCopy = new ClickHouseBulkCopy(Connection)
+            {
+                DestinationTableName = tableName,
+                ColumnNames = columnNames,
+                BatchSize = Math.Max(rows.Count, 10_000),
+                MaxDegreeOfParallelism = 4
+            };
+
+            await bulkCopy.InitAsync().ConfigureAwait(false);
+            await bulkCopy.WriteToServerAsync(rows, cancellationToken).ConfigureAwait(false);
+
+            ClickHouseResultSetWrapper resultSet;
+            if (ResultSetPool != null)
+            {
+                resultSet = ResultSetPool.Get();
+                resultSet.Reset();
+                resultSet.ReturnToPool = w => ResultSetPool.Return(w);
+            }
+            else
+            {
+                resultSet = new ClickHouseResultSetWrapper();
+            }
+
+            resultSet.SetSuccess();
+            return resultSet;
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
     }
 
     public override Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>> ExecuteWithTransaction(
