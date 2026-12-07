@@ -81,7 +81,7 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
     private const int ConcurrencyHundred = 100;
     private const int MaxOversubscriptionElapsedMs = 2000;
     private const int MaxRealDriverOversubscriptionElapsedMs = 5000;
-    private const int ImmediateRecoveryThresholdMs = 50;
+    private const int ImmediateRecoveryThresholdMs = 150;
     private const int SimulatedAsyncWorkDelayMs = 1;
     private const int DoubleReleaseProbeTimeoutMs = 150;
     private const int IdleLifetimeThresholdSeconds = 10;

@@ -32,6 +32,9 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
     private readonly SemaphoreSlim _consumeLock = new(1, 1);
     private readonly AsyncLocal<bool> _inUseDefaultFlow = new();
     private IChannel? _subscribedChannel;
+    private IChannel? _connectionChannelAtSubscribe;
+    private long _reconnectEpoch;
+    private long _subscribedEpoch = -1;
     private int _recoveryLoopRunning;
     private volatile bool _disposed;
 
@@ -83,7 +86,12 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
 
     private async Task OnConnectionReconnectedAsync()
     {
-        if (_disposed || _consumerCts.IsCancellationRequested || _inUseDefaultFlow.Value)
+        if (_disposed || _consumerCts.IsCancellationRequested)
+            return;
+
+        Interlocked.Increment(ref _reconnectEpoch);
+
+        if (_inUseDefaultFlow.Value)
             return;
 
         try
@@ -173,9 +181,6 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
             if (_disposed)
                 return;
 
-            if (_subscribedChannel is { IsOpen: true })
-                return;
-
             var routingKey = await _rabbitMqConnection.AddDefaultQueue(
                 _rabbitMqConnection.ExchangeName,
                 QueueName,
@@ -183,12 +188,27 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
                 topicRoutingKey: _routeKey,
                 exchangeType: _exchangeType).ConfigureAwait(false);
 
+            long currentEpoch = Volatile.Read(ref _reconnectEpoch);
+            IChannel? currentConnChannel = _rabbitMqConnection.Channel;
+            if (_subscribedChannel is { IsOpen: true }
+                && _subscribedEpoch == currentEpoch
+                && ReferenceEquals(_connectionChannelAtSubscribe, currentConnChannel))
+            {
+                return;
+            }
+
             if (_subscribedChannel != null)
             {
                 var oldChannel = _subscribedChannel;
                 _subscribedChannel = null;
+                _connectionChannelAtSubscribe = null;
                 try { oldChannel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
-                try { await oldChannel.DisposeAsync().ConfigureAwait(false); } catch { }
+                try
+                {
+                    if (!ReferenceEquals(oldChannel, currentConnChannel))
+                        await oldChannel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch { }
             }
 
             // Dedicated per-consumer IChannel with ConsumerDispatchConcurrency = _prefetchCount
@@ -218,6 +238,8 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
                 consumer: consumer).ConfigureAwait(false);
 
             _subscribedChannel = channel;
+            _connectionChannelAtSubscribe = currentConnChannel;
+            _subscribedEpoch = currentEpoch;
         }
         finally
         {

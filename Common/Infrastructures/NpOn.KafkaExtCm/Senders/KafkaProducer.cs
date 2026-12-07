@@ -75,7 +75,8 @@ public class KafkaProducer : IKafkaProducer, IDisposable
             if (parts.Length < 2)
                 return null;
 
-            string topicName = EApplicationConfiguration.KafkaTopicName.GetAppSettingConfig() ?? parts[^2];
+            string? configuredTopic = EApplicationConfiguration.KafkaTopicName.GetAppSettingConfig();
+            string topicName = string.IsNullOrWhiteSpace(configuredTopic) ? parts[^2] : configuredTopic;
             string partitionName = parts[^1];
             string routingKey = $"{topicName}.{partitionName}";
             return new KafkaEventMetadata(topicName, partitionName, routingKey);
