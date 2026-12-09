@@ -61,7 +61,7 @@ public static class TableMySqlExtensions
                 parameters.Add(p);
             }
 
-            sql.Append($"INSERT INTO {tableName} (\"{string.Join("\",\"", columnNames)}\") VALUES ({string.Join(",", valueParams)});");
+            sql.Append($"INSERT INTO `{tableName}` (`{string.Join("`,`", columnNames)}`) VALUES ({string.Join(",", valueParams)});");
         }
 
         return (sql.ToString(), parameters);
@@ -99,7 +99,7 @@ public static class TableMySqlExtensions
             foreach (var colName in updateColumnNames)
             {
                 var paramName = $"@v{paramCounter++}";
-                setClauses.Add($"\"{colName}\" = {paramName}");
+                setClauses.Add($"`{colName}` = {paramName}");
 
                 row.TryGetValue(colName, out var cell);
                 var (paramValue, npgType) = MySqlUtils.NormalizeForMySqlConnector(cell?.ValueAsObject);
@@ -114,7 +114,7 @@ public static class TableMySqlExtensions
             foreach (var pkColName in pkColumnNames)
             {
                 var pkParamName = $"@pk{paramCounter++}";
-                whereClauses.Add($"\"{pkColName}\" = {pkParamName}");
+                whereClauses.Add($"`{pkColName}` = {pkParamName}");
 
                 if (!row.TryGetValue(pkColName, out var cell) || cell.ValueAsObject == null)
                     throw new InvalidOperationException($"PK value for '{pkColName}' cannot be null.");
@@ -127,7 +127,7 @@ public static class TableMySqlExtensions
                 parameters.Add(p);
             }
 
-            sql.Append($"UPDATE {tableName} SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", whereClauses)};");
+            sql.Append($"UPDATE `{tableName}` SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", whereClauses)};");
         }
 
         return (sql.ToString(), parameters);
@@ -164,7 +164,7 @@ public static class TableMySqlExtensions
             foreach (var colName in allColumnNames)
             {
                 var paramName = $"@p{paramCounter++}";
-                insertCols.Add($"\"{colName}\"");
+                insertCols.Add($"`{colName}`");
                 insertParams.Add(paramName);
 
                 row.TryGetValue(colName, out var cell);
@@ -176,10 +176,12 @@ public static class TableMySqlExtensions
                 parameters.Add(p);
             }
 
-            sql.Append($"INSERT INTO {tableName} ({string.Join(", ", insertCols)}) VALUES ({string.Join(", ", insertParams)})");
-            sql.Append($" ON CONFLICT (\"{string.Join("\",\"", pkColumnNames)}\") DO UPDATE SET ");
-                
-            var updateClauses = updateColumnNames.Select(c => $"\"{c}\" = EXCLUDED.\"{c}\"");
+            sql.Append($"INSERT INTO `{tableName}` ({string.Join(", ", insertCols)}) VALUES ({string.Join(", ", insertParams)}) AS __npon_new");
+            sql.Append(" ON DUPLICATE KEY UPDATE ");
+
+            var updateClauses = updateColumnNames.Count > 0
+                ? updateColumnNames.Select(c => $"`{c}` = __npon_new.`{c}`")
+                : [$"`{pkColumnNames[0]}` = `{pkColumnNames[0]}`"];
             sql.Append(string.Join(", ", updateClauses));
             sql.Append(';');
         }
@@ -214,7 +216,7 @@ public static class TableMySqlExtensions
             foreach (var pkColName in pkColumnNames)
             {
                 var pkParamName = $"@pk{paramCounter++}";
-                pkConditions.Add($"\"{pkColName}\" = {pkParamName}");
+                pkConditions.Add($"`{pkColName}` = {pkParamName}");
 
                 if (!row.TryGetValue(pkColName, out var cell) || cell.ValueAsObject == null)
                     throw new InvalidOperationException($"PK value for '{pkColName}' cannot be null.");

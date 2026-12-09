@@ -18,6 +18,8 @@ public class AccountGroupCopyCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public Guid GroupIdNeedCopy { get; set; }
     [ProtoMember(2)] public required AccountGroupCopyComponentCommand[] Components { get; set; }
+    [ProtoMember(3)] public Guid? RequesterLeader { get; set; }
+    [ProtoMember(4)] public bool IsAdmin { get; set; }
 }
 
 [ProtoContract]

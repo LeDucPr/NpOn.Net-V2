@@ -183,12 +183,11 @@ $csprojXml = @'
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Grpc.Net.Client" Version="2.71.0" />
-    <PackageReference Include="NpOn.General.Proto" Version="2.0.0" />
-    <PackageReference Include="NpOn.CommonHeaderConfig" Version="2.0.0" />
+    <PackageReference Include="Grpc.Net.Client" />
+    <PackageReference Include="NpOn.General.Proto" />
+    <PackageReference Include="NpOn.CommonHeaderConfig" />
   </ItemGroup>
 </Project>
 '@

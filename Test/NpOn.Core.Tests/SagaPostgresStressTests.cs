@@ -13,6 +13,7 @@ using Common.Extensions.NpOn.Saga;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
+using NpOn.Core.Tests.Infrastructure;
 using ProtoBuf;
 using RabbitMQ.Client;
 using Xunit;
@@ -22,88 +23,20 @@ namespace NpOn.Core.Tests;
 
 /// <summary>
 /// Live PostgreSQL + RabbitMQ stress, atomicity, concurrency, DLQ, and Binary COPY benchmarks for NpOn.Saga.
-/// Runs live against local Postgres (5432, DB 'account') and RabbitMQ (5672) when reachable;
-/// gracefully degrades with a diagnostic output message if local infrastructure is unavailable (e.g., isolated CI).
+/// Gated via Integration / IntegrationLive / IntegrationPostgres / IntegrationRabbitMq traits.
 /// </summary>
+[Collection("PostgresAndRabbitMqSagaSerial")]
+[Trait("Category", "Integration")]
+[Trait("Category", "IntegrationLive")]
+[Trait("Category", "IntegrationPostgres")]
 public class SagaPostgresStressTests(ITestOutputHelper output)
 {
-    private const string PostgresConnStr =
-        "Host=localhost;Port=5432;Username=postgres;Password=password;Database=account;Maximum Pool Size=64;Timeout=3;";
-
-    private const string RabbitMqConnStr = "amqp://rabbitmq:password@localhost:5672/";
+    private static string PostgresConnStr => LiveTestEndpoints.PostgresVerifyConnStr;
+    private static string RabbitMqConnStr => LiveTestEndpoints.RabbitMqPrimaryConnStr;
     private const string OfflineRabbitMqConnStr = "amqp://guest:guest@127.0.0.1:59994/";
 
-    private static async Task<bool> TryEnsureSagaSchemaAsync()
-    {
-        try
-        {
-            await using var conn = new NpgsqlConnection(PostgresConnStr);
-            await conn.OpenAsync();
-            const string ddl = """
-                CREATE TABLE IF NOT EXISTS saga_outbox (
-                    outbox_id BIGSERIAL PRIMARY KEY,
-                    saga_id UUID NOT NULL,
-                    entity_type VARCHAR(64) NOT NULL,
-                    entity_key VARCHAR(128) NOT NULL,
-                    pre_version BIGINT NOT NULL,
-                    post_version BIGINT NOT NULL,
-                    sequence_number BIGINT NOT NULL,
-                    event_type VARCHAR(128) NOT NULL,
-                    payload_json JSONB NOT NULL,
-                    status VARCHAR(16) NOT NULL DEFAULT 'NEW',
-                    retry_count INT NOT NULL DEFAULT 0,
-                    last_error TEXT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    processed_at TIMESTAMPTZ NULL
-                );
-                CREATE TABLE IF NOT EXISTS saga_inbox_entity_state (
-                    entity_type VARCHAR(64) NOT NULL,
-                    key_hash BIGINT NOT NULL,
-                    composite_key VARCHAR(128) NOT NULL,
-                    last_applied_version BIGINT NOT NULL,
-                    last_message_id VARCHAR(128) NOT NULL,
-                    is_quarantined BOOLEAN NOT NULL DEFAULT FALSE,
-                    retry_count INT NOT NULL DEFAULT 0,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    PRIMARY KEY (entity_type, key_hash)
-                );
-                CREATE TABLE IF NOT EXISTS saga_inbox_dead_letter (
-                    dlq_id BIGSERIAL PRIMARY KEY,
-                    message_id VARCHAR(128) NOT NULL,
-                    entity_type VARCHAR(64) NOT NULL,
-                    key_hash BIGINT NOT NULL,
-                    composite_key VARCHAR(128) NOT NULL,
-                    failed_version BIGINT NOT NULL,
-                    payload_json JSONB NOT NULL,
-                    exception_type VARCHAR(256) NOT NULL,
-                    exception_message TEXT NOT NULL,
-                    retry_count INT NOT NULL,
-                    status VARCHAR(32) NOT NULL DEFAULT 'UNRESOLVED',
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE IF NOT EXISTS saga_entity_audit (
-                    audit_id BIGSERIAL PRIMARY KEY,
-                    saga_id UUID NOT NULL,
-                    entity_type VARCHAR(64) NOT NULL,
-                    key_hash BIGINT NOT NULL,
-                    composite_key VARCHAR(128) NOT NULL,
-                    operation VARCHAR(16) NOT NULL,
-                    from_version BIGINT NOT NULL,
-                    to_version BIGINT NOT NULL,
-                    changed_fields_json JSONB NULL,
-                    actor_id VARCHAR(64) NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                """;
-            await using var cmd = new NpgsqlCommand(ddl, conn);
-            await cmd.ExecuteNonQueryAsync();
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private static Task EnsureSagaSchemaAsync() =>
+        LiveTestEndpoints.EnsurePostgresV001SchemaAsync(PostgresConnStr);
 
     private static async Task CleanupSagaRowsAsync(string keyPrefix)
     {
@@ -161,11 +94,7 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
     [Fact]
     public async Task S01_HeavyBurstConcurrentWrites_OutboxAndBinaryCopyAudit_ZeroDataLoss()
     {
-        if (!await TryEnsureSagaSchemaAsync())
-        {
-            output.WriteLine("[WARN] Skipping live S01: PostgreSQL on localhost:5432 is not reachable.");
-            return;
-        }
+        await EnsureSagaSchemaAsync();
 
         const int totalOps = 600;
         const int maxConcurrency = 24;
@@ -331,11 +260,7 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
     [Fact]
     public async Task S02_TransactionRollbackIntegrity_MidTxFailure_LeavesZeroOrphanOutboxOrAudit()
     {
-        if (!await TryEnsureSagaSchemaAsync())
-        {
-            output.WriteLine("[WARN] Skipping live S02: PostgreSQL on localhost:5432 is not reachable.");
-            return;
-        }
+        await EnsureSagaSchemaAsync();
 
         string prefix = $"S02_{Guid.NewGuid():N}_";
         string entityKey = $"{prefix}ORD_01";
@@ -436,11 +361,7 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
     [Fact]
     public async Task S03_InboxIdempotency_ConcurrentVersionConflict_And_DlqQuarantine()
     {
-        if (!await TryEnsureSagaSchemaAsync())
-        {
-            output.WriteLine("[WARN] Skipping live S03: PostgreSQL on localhost:5432 is not reachable.");
-            return;
-        }
+        await EnsureSagaSchemaAsync();
 
         string prefix = $"S03_{Guid.NewGuid():N}_";
         string entityKey = $"{prefix}SHARED_ENTITY";
@@ -454,7 +375,7 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
                 INSERT INTO saga_inbox_entity_state
                     (entity_type, key_hash, composite_key, last_applied_version, last_message_id, is_quarantined, retry_count)
                 VALUES
-                    ('Account', @kh, @ck, 0, 'init', FALSE, 0);
+                    ('Account', @kh, @ck, 1, 'msg-1', FALSE, 0);
                 """;
             await using (var cmd = new NpgsqlCommand(seedSql, initConn))
             {
@@ -463,9 +384,10 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
                 await cmd.ExecuteNonQueryAsync();
             }
 
-            // Hammer the SAME entity concurrently with consecutive steps, duplicates, out-of-order jumps, and stale conflicts.
+            // Hammer the SAME entity concurrently with consecutive steps (from version 1->10), duplicates, out-of-order jumps, and stale conflicts.
             var candidates = new List<(long Pre, long Post, string MsgId)>();
-            for (long v = 0; v < 10; v++)
+            candidates.Add((0, 1, "dup-1"));
+            for (long v = 1; v < 10; v++)
             {
                 candidates.Add((v, v + 1, $"msg-{v + 1}"));
                 candidates.Add((v, v + 1, $"dup-{v + 1}")); // duplicate delivery
@@ -473,10 +395,10 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
             for (int j = 0; j < 15; j++)
             {
                 candidates.Add((50 + j, 51 + j, $"ooo-{j}")); // out-of-order gap
-                candidates.Add((0, 99, $"conflict-{j}"));     // conflicting rewrite
+                candidates.Add((0, 99, $"conflict-{j}"));     // stale conflicting rewrite (DB is already >= 1)
             }
 
-            int appliedCount = 0;
+            int appliedCount = 1; // seeded at version 1 ('msg-1')
             var applyLock = new SemaphoreSlim(1, 1);
             await Task.WhenAll(candidates.Select(async item =>
             {
@@ -604,31 +526,15 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Category", "IntegrationRabbitMq")]
     public async Task S04_LiveBrokerOutage_OutboxBurst_And_RabbitMqDrainRecovery()
     {
-        if (!await TryEnsureSagaSchemaAsync())
-        {
-            output.WriteLine("[WARN] Skipping live S04: PostgreSQL on localhost:5432 is not reachable.");
-            return;
-        }
+        await EnsureSagaSchemaAsync();
 
-        // Probe live RabbitMQ broker availability first.
-        bool rabbitAvailable = false;
-        try
+        var probeFactory = new ConnectionFactory { Uri = new Uri(RabbitMqConnStr), RequestedConnectionTimeout = TimeSpan.FromSeconds(3) };
+        await using (var probeConn = await probeFactory.CreateConnectionAsync())
         {
-            var probeFactory = new ConnectionFactory { Uri = new Uri(RabbitMqConnStr), RequestedConnectionTimeout = TimeSpan.FromSeconds(2) };
-            await using var probeConn = await probeFactory.CreateConnectionAsync();
-            rabbitAvailable = probeConn.IsOpen;
-        }
-        catch
-        {
-            rabbitAvailable = false;
-        }
-
-        if (!rabbitAvailable)
-        {
-            output.WriteLine("[WARN] Skipping live S04: RabbitMQ on localhost:5672 is not reachable.");
-            return;
+            Assert.True(probeConn.IsOpen, $"RabbitMQ on {RabbitMqConnStr} must be open.");
         }
 
         const int burstCount = 50;
@@ -704,6 +610,7 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
                             processedDone.TrySetResult(true);
                     }
                 });
+            await consumer.StartAsync();
 
             var liveProducer = new RabbitMqProducer(liveConn, NullLogger<RabbitMqProducer>.Instance);
             var outboxItems = new List<(long OutboxId, string SagaId, string EntityKey)>(burstCount);

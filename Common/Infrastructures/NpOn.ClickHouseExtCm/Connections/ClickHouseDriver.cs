@@ -144,6 +144,22 @@ public class ClickHouseDriver : NpOnDbDriver
             resultSet.SetSuccess();
             return resultSet;
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (InvalidOperationException) when (!IsValidSession)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
+        }
         finally
         {
             ResetSessionTimeout();
@@ -248,10 +264,17 @@ public class ClickHouseDriver : NpOnDbDriver
         {
             throw; // System.Data.Common.DbException
         }
-        catch (Exception)
+        catch (ObjectDisposedException)
         {
-            throw new ObjectDisposedException("");
-            // return CreateFailResult(ex);
+            throw;
+        }
+        catch (InvalidOperationException) when (!IsValidSession)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
         }
         finally
         {

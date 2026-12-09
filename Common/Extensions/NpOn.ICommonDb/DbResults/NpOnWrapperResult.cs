@@ -11,6 +11,8 @@ public interface INpOnWrapperResult : IDisposable // for pooling
     INpOnWrapperResult SetFail(Exception ex);
     long QueryTimeMilliseconds { get; }
     bool Status { get; }
+    string? ErrorMessage => null;
+    Exception? LastException => null;
 }
 
 public interface INpOnWrapperResult<out TParent, out TChild> : INpOnWrapperResult where TParent : class
@@ -23,6 +25,7 @@ public class NpOnWrapperResult : INpOnWrapperResult
 {
     private bool _isSuccess = false;
     private string? _errorString = null;
+    private Exception? _lastException = null;
 
     // Stopwatch 
     private readonly Stopwatch _stopwatch;
@@ -45,6 +48,8 @@ public class NpOnWrapperResult : INpOnWrapperResult
 
     public void SetSuccess()
     {
+        _errorString = null;
+        _lastException = null;
         _isSuccess = true;
         SetStopExecute();
     }
@@ -52,6 +57,7 @@ public class NpOnWrapperResult : INpOnWrapperResult
     public INpOnWrapperResult SetFail(EDbError error)
     {
         _errorString = error.GetDisplayName();
+        _lastException = null;
         _isSuccess = false;
         SetStopExecute();
         return this;
@@ -60,6 +66,7 @@ public class NpOnWrapperResult : INpOnWrapperResult
     public INpOnWrapperResult SetFail(Exception ex)
     {
         _errorString = ex.Message;
+        _lastException = ex;
         _isSuccess = false;
         SetStopExecute();
         return this;
@@ -68,6 +75,7 @@ public class NpOnWrapperResult : INpOnWrapperResult
     public INpOnWrapperResult SetFail(string errorString)
     {
         _errorString = errorString;
+        _lastException = null;
         _isSuccess = false;
         SetStopExecute();
         return this;
@@ -76,6 +84,10 @@ public class NpOnWrapperResult : INpOnWrapperResult
     public long QueryTimeMilliseconds => _queryTimeMilliseconds;
 
     public bool Status => _isSuccess;
+
+    public string? ErrorMessage => _errorString;
+
+    public Exception? LastException => _lastException;
 
     public virtual void Dispose()
     {

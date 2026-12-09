@@ -4,13 +4,16 @@ using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.ICommonDb.Connections;
 using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
 using Common.Infrastructures.NpOn.CassandraExtCm.Connections;
+using Common.Infrastructures.NpOn.ClickHouseExtCm.Connections;
+using Common.Infrastructures.NpOn.DuckDbExtCm.Connections;
 using Common.Infrastructures.NpOn.ElasticSearchExtCm.Connections;
 using Common.Infrastructures.NpOn.MongoDbExtCm.Connections;
 using Common.Infrastructures.NpOn.MssqlExtCm.Connections;
+using Common.Infrastructures.NpOn.MySqlExtCm.Connections;
 using Common.Infrastructures.NpOn.PostgresExtCm.Connections;
 using Common.Infrastructures.NpOn.RedisExtCm.Connections;
+using Common.Infrastructures.NpOn.SqliteExtCm.Connections;
 using Common.Infrastructures.NpOn.YugaByteExtCm.Connections;
-using Common.Infrastructures.NpOn.ClickHouseExtCm.Connections;
 
 namespace Common.Infrastructures.DbFactories.NpOn.GenericDbFactory;
 
@@ -81,6 +84,18 @@ public class GenericDbDriverFactoryCreator
                 break;
             case EDb.ClickHouse:
                 _connectOptions = new ClickHouseConnectOption().SetConnectionString(connectString);
+                _dbDriverFactory = ConnectionCreator(dbType).GetAwaiter().GetResult();
+                break;
+            case EDb.MySql:
+                _connectOptions = new MySqlConnectOption().SetConnectionString(connectString);
+                _dbDriverFactory = ConnectionCreator(dbType).GetAwaiter().GetResult();
+                break;
+            case EDb.DuckDb:
+                _connectOptions = new DuckDbConnectOptions().SetConnectionString(connectString);
+                _dbDriverFactory = ConnectionCreator(dbType).GetAwaiter().GetResult();
+                break;
+            case EDb.Sqlite:
+                _connectOptions = new SqliteConnectOptions().SetConnectionString(connectString);
                 _dbDriverFactory = ConnectionCreator(dbType).GetAwaiter().GetResult();
                 break;
         }

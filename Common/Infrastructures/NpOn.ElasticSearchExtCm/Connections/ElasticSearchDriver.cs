@@ -16,6 +16,7 @@ public class ElasticSearchDriver : NpOnDbDriver
     private ElasticsearchClient? _client;
     public override string Name { get; set; } = "ElasticSearch";
     public override string Version { get; set; } = "Unknown";
+    public Exception? LastConnectionException { get; private set; }
 
     // Valid if we instantiated client since Elastic pooling is internal
     public override bool IsValidSession => _client != null;
@@ -55,6 +56,7 @@ public class ElasticSearchDriver : NpOnDbDriver
         // We assume standard setup for now.
         var client = new ElasticsearchClient(settings);
 
+        LastConnectionException = null;
         try
         {
             var ping = await client.PingAsync(cancellationToken).ConfigureAwait(false);
@@ -66,11 +68,16 @@ public class ElasticSearchDriver : NpOnDbDriver
             else
             {
                 _client = null;
+                LastConnectionException = ping.ApiCallDetails?.OriginalException
+                    ?? new InvalidOperationException(ping.DebugInformation ?? "ElasticSearch ping failed.");
+                throw LastConnectionException;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            LastConnectionException = ex;
             _client = null;
+            throw;
         }
     }
 
@@ -84,7 +91,9 @@ public class ElasticSearchDriver : NpOnDbDriver
     {
         if (!IsValidSession || _client == null)
         {
-            return new ElasticSearchValueWrapper(new ElasticSearchValueContainer(false)).SetFail(EDbError.Connection);
+            return LastConnectionException != null
+                ? new ElasticSearchValueWrapper(new ElasticSearchValueContainer(false)).SetFail(LastConnectionException)
+                : new ElasticSearchValueWrapper(new ElasticSearchValueContainer(false)).SetFail(EDbError.Connection);
         }
 
         if (command is not ElasticSearchDbCommand esCommand)
@@ -196,11 +205,14 @@ public class ElasticSearchDriver : NpOnDbDriver
             // return new ElasticSearchValueWrapper(
             //     new ElasticSearchValueContainer(false)).SetFail(ex);
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            throw new ObjectDisposedException("");
-            // return new ElasticSearchValueWrapper(
-            //     new ElasticSearchValueContainer(false)).SetFail(ex);
+            return new ElasticSearchValueWrapper(
+                new ElasticSearchValueContainer(false)).SetFail(ex);
         }
         finally
         {

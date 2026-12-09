@@ -414,4 +414,29 @@ public class MssqlDriverExhaustiveTests(ITestOutputHelper output)
         Assert.InRange(gen1Delta, 0, 2);
         Assert.True(opsPerSec >= 10_000, $"Throughput {opsPerSec} ops/sec is below 10,000 ops/sec");
     }
+
+    [Fact]
+    public void MssqlMappingExtensions_SameColumnNameDifferentTypes_ShouldIsolateCache()
+    {
+        var intSchema = new Dictionary<string, NpOnColumnSchemaInfo>
+        {
+            ["dyn_col"] = new("dyn_col", typeof(int), "int", false)
+        };
+        var strSchema = new Dictionary<string, NpOnColumnSchemaInfo>
+        {
+            ["dyn_col"] = new("dyn_col", typeof(string), "nvarchar", false)
+        };
+        var nameMap = new Dictionary<string, int> { ["dyn_col"] = 0 };
+
+        var intMapper = MssqlMappingExtensions.GetOrCreateRowMapper(intSchema, nameMap);
+        var strMapper = MssqlMappingExtensions.GetOrCreateRowMapper(strSchema, nameMap);
+        Assert.NotSame(intMapper, strMapper);
+
+        var intCells = intMapper([42]);
+        var strCells = strMapper(["hello_mssql"]);
+        Assert.Equal(42, intCells["dyn_col"].ValueAsObject);
+        Assert.Equal("hello_mssql", strCells["dyn_col"].ValueAsObject);
+        Assert.Equal(DbType.Int32, intCells["dyn_col"].DbType);
+        Assert.Equal(DbType.String, strCells["dyn_col"].DbType);
+    }
 }

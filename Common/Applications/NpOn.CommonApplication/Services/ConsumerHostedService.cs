@@ -1,20 +1,40 @@
-﻿namespace Common.Applications.NpOn.CommonApplication.Services;
+﻿using Common.Extensions.NpOn.CommonGrpcContract;
+
+namespace Common.Applications.NpOn.CommonApplication.Services;
 
 /// <summary>
 /// A generic hosted service wrapper to manage the lifecycle of any consumer.
 /// This allows consumers to be registered as background services with the DI container,
-/// ensuring they are created when the application starts.
+/// ensuring they are created and started asynchronously when the application starts.
 /// </summary>
 /// <typeparam name="TConsumer">The type of the consumer to host.</typeparam>
 public class ConsumerHostedService<TConsumer>(IServiceProvider serviceProvider) : IHostedService where TConsumer : class
 {
-    public Task StartAsync(CancellationToken cancellationToken)
+    private TConsumer? _consumer;
+
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
-        // When the application starts, get the consumer instance from DI.
-        // This will trigger its constructor, which in turn starts the RabbitMQ/Kafka listening process.
-        serviceProvider.GetRequiredService<TConsumer>();
-        return Task.CompletedTask;
+        _consumer = serviceProvider.GetRequiredService<TConsumer>();
+        if (_consumer is IAsyncConsumerLifecycle asyncConsumer)
+        {
+            await asyncConsumer.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        if (_consumer is IAsyncConsumerLifecycle asyncConsumer)
+        {
+            await asyncConsumer.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_consumer is IAsyncDisposable asyncDisposable)
+        {
+            await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+        }
+        else if (_consumer is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+    }
 }

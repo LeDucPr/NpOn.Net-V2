@@ -57,7 +57,7 @@ public class AccountInfoService(
             AccountInfoRModel? accountInfoObj =
                 await accountInfoStorageAdapter.AccountInfoActiveGetByAccountId(command.AccountId);
 
-            if (!(await baseRepository.Add([new AccountInfo(command)]))?.Status ?? false)
+            if (!((await baseRepository.Add([new AccountInfo(command)]))?.Status ?? false))
             {
                 response.SetFail("AccountInfo Add fail");
                 return;
@@ -67,7 +67,7 @@ public class AccountInfoService(
             {
                 AccountInfo accountInfo = new AccountInfo(accountInfoObj);
                 accountInfo.ChangeAccountInfoStatus();
-                if (!(await baseRepository.Update([accountInfo]))?.Status ?? false)
+                if (!((await baseRepository.Update([accountInfo]))?.Status ?? false))
                 {
                     response.SetFail("AccountInfo Add fail");
                     return;
@@ -85,8 +85,8 @@ public class AccountInfoService(
             string accountId = command.AccountId.AsDefaultString();
             AccountAddressRModel? defaultAddressRModel =
                 (await accountInfoStorageAdapter.AccountAddressesDefaultGetByAccountIds([accountId]))?.FirstOrDefault();
-            if (!(await baseRepository.Add([new AccountAddress(command)]))?.Status ??
-                false) // new Default Account Address
+            if (!((await baseRepository.Add([new AccountAddress(command)]))?.Status ??
+                false)) // new Default Account Address
             {
                 response.SetFail("AccountAddresses Add fail");
                 return;
@@ -96,7 +96,7 @@ public class AccountInfoService(
             {
                 AccountAddress accountAddress = new AccountAddress(defaultAddressRModel);
                 accountAddress.ChangeAddressType();
-                if (!(await baseRepository.Update([accountAddress]))?.Status ?? false)
+                if (!((await baseRepository.Update([accountAddress]))?.Status ?? false))
                 {
                     response.SetFail("Old AccountAddresses Change fail");
                     return;
@@ -133,7 +133,7 @@ public class AccountInfoService(
             foreach (var command in commands)
                 accountAddressesAdd.Add(new AccountAddress(command));
 
-            if (!(await baseRepository.Add(accountAddressesAdd))?.Status ?? false)
+            if (!((await baseRepository.Add(accountAddressesAdd))?.Status ?? false))
             {
                 response.SetFail("AccountAddresses Add fail");
                 return;
@@ -149,7 +149,7 @@ public class AccountInfoService(
                     accountAddressesChange.Add(accountAddress);
                 }
 
-                if (!(await baseRepository.Update(accountAddressesChange))?.Status ?? false)
+                if (!((await baseRepository.Update(accountAddressesChange))?.Status ?? false))
                 {
                     response.SetFail("AccountAddresses Change fail");
                     return;

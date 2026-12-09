@@ -20,7 +20,8 @@ public class RabbitMqComponent<T> where T : CommonMessageContent
 #if DEBUG
         string lastTwo = $"{parts![^2]}.{parts[^1]}";
 #endif
-        ExchangeName = EApplicationConfiguration.RabbitMqExchangeName.GetAppSettingConfig() ?? parts[^2];
+        string? configuredExchange = EApplicationConfiguration.RabbitMqExchangeName.GetAppSettingConfig();
+        ExchangeName = string.IsNullOrWhiteSpace(configuredExchange) ? parts[^2] : configuredExchange;
         QueueName = parts[^1];
         RoutingKey = $"{ExchangeName}.{QueueName}";
     }

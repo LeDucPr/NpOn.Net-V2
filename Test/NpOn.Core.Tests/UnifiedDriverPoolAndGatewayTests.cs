@@ -1,7 +1,9 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Reflection;
 using Common.Extensions.NpOn.BaseDbFactory.FactoryResults;
 using Common.Extensions.NpOn.BaseDbFactory.Generics;
 using Common.Extensions.NpOn.CommonDb.Connections;
@@ -12,6 +14,7 @@ using Common.Extensions.NpOn.ICommonDb.Connections;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
 using Common.Extensions.NpOn.ICommonDb.DbResults.Grpc;
+using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
 using Common.Infrastructures.NpOn.CassandraExtCm.Connections;
 using Common.Infrastructures.NpOn.ClickHouseExtCm.Connections;
 using Common.Infrastructures.NpOn.DuckDbExtCm.Connections;
@@ -95,6 +98,24 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
     private const int DuckDbMemoryExpectedId = 42;
     private const int SqliteBusyTimeoutMs = 5000;
     private const int SqliteCacheSizeKb = 4096;
+    private const int ResetRaceIterations = 250;
+    private const int GetVsResetRaceIterations = 600;
+    private const int ConcurrentResetAndDisposeRaceIterations = 500;
+    private const int SingletonInvalidSessionRaceIterations = 1000;
+    private const int BoundedSelfCreateDisposeRaceIterations = 200;
+    private const int AsyncDisconnectDelayMs = 5;
+    private const int ResetRaceBarrierParticipants = 2;
+    private const int ThreeWayRaceBarrierParticipants = 3;
+    private const int ResetRacePoolSize = 2;
+    private const int ThreeWayRacePoolSize = 3;
+    private const int PreResetIdleSeedCount = 2;
+    private const int DisposedFactorySessionTimeoutSeconds = 10;
+    private const int DisposedFactoryFailFastMaxMs = 500;
+    private const int ResolvePoolStrategyRaceIterations = 350;
+    private const int PostDisposePoolStrategyProbeCount = 20;
+    private const int PoolStrategyTornReadDurationMs = 2000;
+    private const int PoolStrategyTornReadMinResetIterations = 5000;
+    private const int PoolStrategyTornReadReaderCount = 2;
 
     #endregion
 
@@ -508,6 +529,1400 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         output.WriteLine(
             $"[PASS] BoundedFactoryPool c={concurrency}, maxPool={maxPoolSize}: elapsed={sw.ElapsedMilliseconds}ms, maxConcurrent={metrics.MaxObservedConcurrentExecutes}, doubleReleaseSafe=true.");
         await factory.Reset();
+    }
+
+    [Fact]
+    public async Task BoundedFactoryPool_ConcurrentReleaseVsReset_ShouldNeverReturnStalePreResetConnections()
+    {
+        var metrics = new SyntheticDriverMetrics();
+        var factory = new SyntheticDriverFactory(
+            EDb.Sqlite,
+            new SyntheticConnectOption("reset-race"),
+            ResetRacePoolSize,
+            EDbPoolStrategy.BoundedFactoryPool,
+            metrics);
+
+        for (int iteration = ZeroCount; iteration < ResetRaceIterations; iteration++)
+        {
+            var preResetConn = await factory.GetConnectionAsync(CancellationToken.None);
+            Assert.NotNull(preResetConn);
+            var preResetDriver = Assert.IsType<SyntheticPoolDriver>(preResetConn!.Driver);
+            int preResetDriverId = preResetDriver.DriverId;
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var releaseTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await factory.ReleaseConnectionAsync(preResetConn);
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await factory.Reset(false);
+            });
+
+            await Task.WhenAll(releaseTask, resetTask);
+
+            var postResetConn = await factory.GetConnectionAsync(CancellationToken.None);
+            Assert.NotNull(postResetConn);
+            var postResetDriver = Assert.IsType<SyntheticPoolDriver>(postResetConn!.Driver);
+
+            Assert.False(ReferenceEquals(preResetConn, postResetConn),
+                $"Iteration {iteration}: post-Reset GetConnectionAsync returned stale pre-Reset connection object.");
+            Assert.NotEqual(preResetDriverId, postResetDriver.DriverId);
+            Assert.False(preResetDriver.IsValidSession,
+                $"Iteration {iteration}: pre-Reset driver #{preResetDriverId} remained open after concurrent Release+Reset.");
+            Assert.True(postResetDriver.IsValidSession);
+
+            await factory.ReleaseConnectionAsync(postResetConn);
+        }
+
+        await factory.Reset();
+        output.WriteLine(
+            $"[PASS] BoundedFactoryPool concurrent ReleaseConnectionAsync vs Reset verified across {ResetRaceIterations} Barrier(2) iterations with 0 stale connections.");
+    }
+
+    [Fact]
+    public async Task BoundedFactoryPool_ConcurrentGetVsReset_WithIdleConnections_ShouldNeverLeakPreResetConnections()
+    {
+        // Part 1: 2-way Barrier(2) race between GetConnectionAsync() and Reset(false) with >= 2 pre-existing idle connections
+        // and async-yielding DisconnectAsync (mirrors SqliteDriver/DuckDbDriver async close).
+        var twoWayMetrics = new SyntheticDriverMetrics();
+        var twoWayFactory = new SyntheticDriverFactory(
+            EDb.Sqlite,
+            new SyntheticConnectOption("get-vs-reset-2way"),
+            ResetRacePoolSize,
+            EDbPoolStrategy.BoundedFactoryPool,
+            twoWayMetrics,
+            asyncYieldOnDisconnect: true);
+
+        for (int iteration = ZeroCount; iteration < GetVsResetRaceIterations; iteration++)
+        {
+            var preResetConnections = new List<NpOnDbConnection>(PreResetIdleSeedCount);
+            var preResetDrivers = new List<SyntheticPoolDriver>(PreResetIdleSeedCount);
+            var preResetDriverIds = new HashSet<int>();
+
+            for (int i = ZeroCount; i < PreResetIdleSeedCount; i++)
+            {
+                var conn = await twoWayFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(conn);
+                var drv = Assert.IsType<SyntheticPoolDriver>(conn!.Driver);
+                preResetConnections.Add(conn);
+                preResetDrivers.Add(drv);
+                preResetDriverIds.Add(drv.DriverId);
+            }
+
+            foreach (var conn in preResetConnections)
+            {
+                await twoWayFactory.ReleaseConnectionAsync(conn);
+            }
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                return await twoWayFactory.GetConnectionAsync(CancellationToken.None);
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await twoWayFactory.Reset(false);
+            });
+
+            await Task.WhenAll(getTask, resetTask);
+
+            var racedConn = await getTask;
+            if (racedConn != null)
+            {
+                await twoWayFactory.ReleaseConnectionAsync(racedConn);
+            }
+
+            // Acquire full pool capacity from post-Reset pool: 0 pre-Reset drivers may appear or remain open.
+            var postResetBatch = new List<NpOnDbConnection>(ResetRacePoolSize);
+            var postResetDriverIds = new HashSet<int>();
+            for (int i = ZeroCount; i < ResetRacePoolSize; i++)
+            {
+                var postConn = await twoWayFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(postConn);
+                var postDrv = Assert.IsType<SyntheticPoolDriver>(postConn!.Driver);
+                Assert.DoesNotContain(postDrv.DriverId, preResetDriverIds);
+                Assert.True(postDrv.IsValidSession);
+                postResetBatch.Add(postConn);
+                postResetDriverIds.Add(postDrv.DriverId);
+            }
+
+            foreach (var preDrv in preResetDrivers)
+            {
+                Assert.False(preDrv.IsValidSession,
+                    $"2-way iteration {iteration}: pre-Reset driver #{preDrv.DriverId} remained open after Reset+Release.");
+            }
+
+            foreach (var postConn in postResetBatch)
+            {
+                await twoWayFactory.ReleaseConnectionAsync(postConn);
+            }
+
+            // Re-acquire to confirm 0 healthy post-Reset connections were erroneously evicted.
+            var reacquiredBatch = new List<NpOnDbConnection>(ResetRacePoolSize);
+            for (int i = ZeroCount; i < ResetRacePoolSize; i++)
+            {
+                var reacquired = await twoWayFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(reacquired);
+                var reDrv = Assert.IsType<SyntheticPoolDriver>(reacquired!.Driver);
+                Assert.Contains(reDrv.DriverId, postResetDriverIds);
+                Assert.True(reDrv.IsValidSession);
+                reacquiredBatch.Add(reacquired);
+            }
+
+            foreach (var postConn in reacquiredBatch)
+            {
+                await twoWayFactory.ReleaseConnectionAsync(postConn);
+            }
+        }
+
+        await twoWayFactory.Reset();
+
+        // Part 2: 3-way Barrier(3) race between GetConnectionAsync(), ReleaseConnectionAsync(inFlight), and Reset(false)
+        // with >= 2 pre-existing idle connections + 1 checked-out in-flight connection and async-yielding DisconnectAsync.
+        var threeWayMetrics = new SyntheticDriverMetrics();
+        var threeWayFactory = new SyntheticDriverFactory(
+            EDb.Sqlite,
+            new SyntheticConnectOption("get-release-reset-3way"),
+            ThreeWayRacePoolSize,
+            EDbPoolStrategy.BoundedFactoryPool,
+            threeWayMetrics,
+            asyncYieldOnDisconnect: true);
+
+        for (int iteration = ZeroCount; iteration < GetVsResetRaceIterations; iteration++)
+        {
+            var preResetConnections = new List<NpOnDbConnection>(ThreeWayRacePoolSize);
+            var preResetDrivers = new List<SyntheticPoolDriver>(ThreeWayRacePoolSize);
+            var preResetDriverIds = new HashSet<int>();
+
+            for (int i = ZeroCount; i < ThreeWayRacePoolSize; i++)
+            {
+                var conn = await threeWayFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(conn);
+                var drv = Assert.IsType<SyntheticPoolDriver>(conn!.Driver);
+                preResetConnections.Add(conn);
+                preResetDrivers.Add(drv);
+                preResetDriverIds.Add(drv.DriverId);
+            }
+
+            // Release PreResetIdleSeedCount (2) connections into IdleConnections and keep 1 checked-out for Release race.
+            for (int i = ZeroCount; i < PreResetIdleSeedCount; i++)
+            {
+                await threeWayFactory.ReleaseConnectionAsync(preResetConnections[i]);
+            }
+
+            var inFlightConn = preResetConnections[PreResetIdleSeedCount];
+
+            using var barrier = new Barrier(ThreeWayRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                return await threeWayFactory.GetConnectionAsync(CancellationToken.None);
+            });
+            var releaseTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await threeWayFactory.ReleaseConnectionAsync(inFlightConn);
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await threeWayFactory.Reset(false);
+            });
+
+            await Task.WhenAll(getTask, releaseTask, resetTask);
+
+            var racedConn = await getTask;
+            if (racedConn != null)
+            {
+                await threeWayFactory.ReleaseConnectionAsync(racedConn);
+            }
+
+            var postResetBatch = new List<NpOnDbConnection>(ThreeWayRacePoolSize);
+            var postResetDriverIds = new HashSet<int>();
+            for (int i = ZeroCount; i < ThreeWayRacePoolSize; i++)
+            {
+                var postConn = await threeWayFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(postConn);
+                var postDrv = Assert.IsType<SyntheticPoolDriver>(postConn!.Driver);
+                Assert.DoesNotContain(postDrv.DriverId, preResetDriverIds);
+                Assert.True(postDrv.IsValidSession);
+                postResetBatch.Add(postConn);
+                postResetDriverIds.Add(postDrv.DriverId);
+            }
+
+            foreach (var preDrv in preResetDrivers)
+            {
+                Assert.False(preDrv.IsValidSession,
+                    $"3-way iteration {iteration}: pre-Reset driver #{preDrv.DriverId} remained open after 3-way Reset race.");
+            }
+
+            foreach (var postConn in postResetBatch)
+            {
+                await threeWayFactory.ReleaseConnectionAsync(postConn);
+            }
+
+            // Verify 0 healthy post-Reset connections were erroneously evicted by a delayed pre-Reset drain.
+            var reacquiredBatch = new List<NpOnDbConnection>(ThreeWayRacePoolSize);
+            for (int i = ZeroCount; i < ThreeWayRacePoolSize; i++)
+            {
+                var reacquired = await threeWayFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(reacquired);
+                var reDrv = Assert.IsType<SyntheticPoolDriver>(reacquired!.Driver);
+                Assert.Contains(reDrv.DriverId, postResetDriverIds);
+                Assert.True(reDrv.IsValidSession);
+                reacquiredBatch.Add(reacquired);
+            }
+
+            foreach (var postConn in reacquiredBatch)
+            {
+                await threeWayFactory.ReleaseConnectionAsync(postConn);
+            }
+        }
+
+        await threeWayFactory.Reset();
+        output.WriteLine(
+            $"[PASS] BoundedFactoryPool concurrent Get+Reset ({GetVsResetRaceIterations} Barrier(2)) and Get+Release+Reset ({GetVsResetRaceIterations} Barrier(3)) verified with 0 pre-Reset leaks and 0 post-Reset evictions.");
+    }
+
+    [Fact]
+    public async Task BoundedFactoryPool_ConcurrentResetVsReset_And_GetResetDispose_ShouldNotThrowCollectionModified()
+    {
+        var connectionsField = typeof(BaseDbDriverFactory).GetField(
+            "_connections",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(connectionsField);
+
+        // Part 1a: >= 500 Barrier(2) iterations racing Reset(false) vs Reset(false) on BoundedFactoryPool (empty + idle-seeded)
+        var boundedResetMetrics = new SyntheticDriverMetrics();
+        var boundedResetFactory = new SyntheticDriverFactory(
+            EDb.Sqlite,
+            new SyntheticConnectOption("reset-vs-reset-bounded"),
+            ResetRacePoolSize,
+            EDbPoolStrategy.BoundedFactoryPool,
+            boundedResetMetrics,
+            asyncYieldOnDisconnect: true);
+
+        var boundedResetExceptions = new ConcurrentQueue<Exception>();
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            if (iteration % ExpectedRetryAttemptTotal == ZeroCount)
+            {
+                var seeded = await boundedResetFactory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(seeded);
+                await boundedResetFactory.ReleaseConnectionAsync(seeded);
+            }
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var resetTask1 = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await boundedResetFactory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    boundedResetExceptions.Enqueue(ex);
+                }
+            });
+            var resetTask2 = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await boundedResetFactory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    boundedResetExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(resetTask1, resetTask2);
+        }
+
+        await boundedResetFactory.DisposeAsync();
+        Assert.Empty(boundedResetExceptions);
+        Assert.Equal(ZeroCount, boundedResetMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, boundedResetMetrics.ActiveOpenCount);
+
+        // Part 1b: >= 500 Barrier(2) iterations racing Reset(false) vs Reset(false) on NativeDriverPool with populated _connections
+        var nativeResetMetrics = new SyntheticDriverMetrics();
+        var nativeResetFactory = new SyntheticDriverFactory(
+            EDb.Postgres,
+            new SyntheticConnectOption("reset-vs-reset-native"),
+            ResetRacePoolSize,
+            EDbPoolStrategy.NativeDriverPool,
+            nativeResetMetrics,
+            asyncYieldOnDisconnect: true);
+
+        var nativeResetExceptions = new ConcurrentQueue<Exception>();
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            var seededList = new List<NpOnDbConnection>(PreResetIdleSeedCount);
+            for (int i = ZeroCount; i < PreResetIdleSeedCount; i++)
+            {
+                var drv = new SyntheticPoolDriver(
+                    new SyntheticConnectOption("reset-vs-reset-native-item"),
+                    nativeResetMetrics,
+                    EDbPoolStrategy.NativeDriverPool,
+                    asyncWorkDelayMs: ZeroCount,
+                    onExecute: null,
+                    asyncYieldOnDisconnect: true);
+                var conn = new NpOnDbConnection<SyntheticPoolDriver>(drv);
+                await conn.OpenAsync(CancellationToken.None);
+                seededList.Add(conn);
+            }
+
+            connectionsField!.SetValue(nativeResetFactory, seededList);
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var resetTask1 = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await nativeResetFactory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    nativeResetExceptions.Enqueue(ex);
+                }
+            });
+            var resetTask2 = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await nativeResetFactory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    nativeResetExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(resetTask1, resetTask2);
+        }
+
+        await nativeResetFactory.DisposeAsync();
+        Assert.Empty(nativeResetExceptions);
+        Assert.Equal(ZeroCount, nativeResetMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, nativeResetMetrics.ActiveOpenCount);
+
+        // Part 2: >= 500 Barrier(3) iterations racing GetConnectionAsync() + Reset(false) + DisposeAsync()
+        var threeWayMetrics = new SyntheticDriverMetrics();
+        var threeWayExceptions = new ConcurrentQueue<Exception>();
+
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            var factory = new SyntheticDriverFactory(
+                EDb.Sqlite,
+                new SyntheticConnectOption($"get-reset-dispose-{iteration}"),
+                ThreeWayRacePoolSize,
+                EDbPoolStrategy.BoundedFactoryPool,
+                threeWayMetrics,
+                asyncYieldOnDisconnect: true);
+
+            if (iteration % ExpectedRetryAttemptTotal == ZeroCount)
+            {
+                var seeded = await factory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(seeded);
+                await factory.ReleaseConnectionAsync(seeded);
+            }
+
+            using var barrier = new Barrier(ThreeWayRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    var conn = await factory.GetConnectionAsync(CancellationToken.None);
+                    if (conn != null)
+                    {
+                        await factory.ReleaseConnectionAsync(conn);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected when DisposeAsync wins the race before GetConnectionAsync completes.
+                }
+                catch (Exception ex)
+                {
+                    threeWayExceptions.Enqueue(ex);
+                }
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    threeWayExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    threeWayExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getTask, resetTask, disposeTask);
+
+            // Post-dispose Reset must be a safe no-op and post-dispose Get must throw ObjectDisposedException.
+            await factory.Reset(false);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await factory.GetConnectionAsync(CancellationToken.None));
+        }
+
+        Assert.Empty(threeWayExceptions);
+        Assert.Equal(ZeroCount, threeWayMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, threeWayMetrics.ActiveOpenCount);
+
+        output.WriteLine(
+            $"[PASS] Concurrent Reset+Reset ({ConcurrentResetAndDisposeRaceIterations}x2 Barrier(2)) and Get+Reset+DisposeAsync ({ConcurrentResetAndDisposeRaceIterations} Barrier(3)) completed with 0 exceptions, 0 double-disposes, and 0 open drivers.");
+    }
+
+    [Fact]
+    public async Task NativeDriverPool_ConcurrentGetReleaseVsResetAndDispose_ShouldNotLeakOrAllowPostDisposeGet()
+    {
+        var metrics = new SyntheticDriverMetrics();
+        var unexpectedExceptions = new ConcurrentQueue<Exception>();
+
+        // Part 1: >= 500 Barrier(2) iterations of Get+Release vs DisposeAsync
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            var factory = new SyntheticDriverFactory(
+                EDb.Postgres,
+                new SyntheticConnectOption($"native-get-dispose-{iteration}"),
+                ResetRacePoolSize,
+                EDbPoolStrategy.NativeDriverPool,
+                metrics,
+                asyncYieldOnConnect: true,
+                asyncYieldOnDisconnect: true);
+
+            if (iteration % ExpectedRetryAttemptTotal == ZeroCount)
+            {
+                var seeded = await factory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(seeded);
+                await factory.ReleaseConnectionAsync(seeded);
+            }
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var getReleaseTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    var conn = await factory.GetConnectionAsync(CancellationToken.None);
+                    if (conn != null)
+                    {
+                        await factory.ReleaseConnectionAsync(conn);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected when DisposeAsync completes or wins before Get completes.
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getReleaseTask, disposeTask);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await factory.GetConnectionAsync(CancellationToken.None));
+        }
+
+        // Part 2: >= 500 Barrier(3) iterations of Get+Release vs Reset(false) vs DisposeAsync
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            var factory = new SyntheticDriverFactory(
+                EDb.Postgres,
+                new SyntheticConnectOption($"native-get-reset-dispose-{iteration}"),
+                ThreeWayRacePoolSize,
+                EDbPoolStrategy.NativeDriverPool,
+                metrics,
+                asyncYieldOnConnect: true,
+                asyncYieldOnDisconnect: true);
+
+            if (iteration % ExpectedRetryAttemptTotal == ZeroCount)
+            {
+                var seeded = await factory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(seeded);
+                await factory.ReleaseConnectionAsync(seeded);
+            }
+
+            using var barrier = new Barrier(ThreeWayRaceBarrierParticipants);
+            var getReleaseTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    var conn = await factory.GetConnectionAsync(CancellationToken.None);
+                    if (conn != null)
+                    {
+                        await factory.ReleaseConnectionAsync(conn);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected when DisposeAsync wins before Get completes.
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getReleaseTask, resetTask, disposeTask);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await factory.GetConnectionAsync(CancellationToken.None));
+        }
+
+        Assert.Empty(unexpectedExceptions);
+        Assert.Equal(metrics.CreatedCount, metrics.DisposeCount);
+        Assert.Equal(ZeroCount, metrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, metrics.ActiveOpenCount);
+
+        output.WriteLine(
+            $"[PASS] NativeDriverPool Get+Release vs DisposeAsync ({ConcurrentResetAndDisposeRaceIterations} Barrier(2)) and Get+Release+Reset+DisposeAsync ({ConcurrentResetAndDisposeRaceIterations} Barrier(3)) completed with 0 leaks (created={metrics.CreatedCount}, disposed={metrics.DisposeCount}), 0 double-disposes, and post-dispose ODE enforced.");
+    }
+
+    [Fact]
+    public async Task MultiplexedSingleton_ConcurrentGetVsResetAndDispose_And_InvalidSessionRace_ShouldNotLeakOrDoubleDispose()
+    {
+        var unexpectedExceptions = new ConcurrentQueue<Exception>();
+
+        // Part 1: >= 500 Barrier(2) iterations of Get vs DisposeAsync
+        var lifecycleMetrics = new SyntheticDriverMetrics();
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            var factory = new SyntheticDriverFactory(
+                EDb.Redis,
+                new SyntheticConnectOption($"singleton-get-dispose-{iteration}"),
+                ResetRacePoolSize,
+                EDbPoolStrategy.MultiplexedSingleton,
+                lifecycleMetrics,
+                asyncYieldOnConnect: true,
+                asyncYieldOnDisconnect: true);
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    _ = await factory.GetConnectionAsync(CancellationToken.None);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected when DisposeAsync wins before Get completes.
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getTask, disposeTask);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await factory.GetConnectionAsync(CancellationToken.None));
+        }
+
+        // Part 2: >= 500 Barrier(3) iterations of Get vs Reset(false) vs DisposeAsync
+        for (int iteration = ZeroCount; iteration < ConcurrentResetAndDisposeRaceIterations; iteration++)
+        {
+            var factory = new SyntheticDriverFactory(
+                EDb.Redis,
+                new SyntheticConnectOption($"singleton-get-reset-dispose-{iteration}"),
+                ResetRacePoolSize,
+                EDbPoolStrategy.MultiplexedSingleton,
+                lifecycleMetrics,
+                asyncYieldOnConnect: true,
+                asyncYieldOnDisconnect: true);
+
+            if (iteration % ExpectedRetryAttemptTotal == ZeroCount)
+            {
+                var seeded = await factory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(seeded);
+            }
+
+            using var barrier = new Barrier(ThreeWayRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    _ = await factory.GetConnectionAsync(CancellationToken.None);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected when DisposeAsync wins before Get completes.
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getTask, resetTask, disposeTask);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await factory.GetConnectionAsync(CancellationToken.None));
+        }
+
+        Assert.Equal(lifecycleMetrics.CreatedCount, lifecycleMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, lifecycleMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, lifecycleMetrics.ActiveOpenCount);
+
+        // Part 3: >= 1000 iterations of SimulateGatewayDrop() + Barrier(2) Get vs Reset(false)
+        var resetRaceMetrics = new SyntheticDriverMetrics();
+        var resetRaceFactory = new SyntheticDriverFactory(
+            EDb.Redis,
+            new SyntheticConnectOption("singleton-invalid-get-vs-reset"),
+            ResetRacePoolSize,
+            EDbPoolStrategy.MultiplexedSingleton,
+            resetRaceMetrics,
+            asyncYieldOnConnect: true,
+            asyncYieldOnDisconnect: true);
+
+        for (int iteration = ZeroCount; iteration < SingletonInvalidSessionRaceIterations; iteration++)
+        {
+            var conn = await resetRaceFactory.GetConnectionAsync(CancellationToken.None);
+            Assert.NotNull(conn);
+            Assert.IsType<SyntheticPoolDriver>(conn!.Driver).SimulateGatewayDrop();
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    _ = await resetRaceFactory.GetConnectionAsync(CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var resetTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await resetRaceFactory.Reset(false);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getTask, resetTask);
+        }
+
+        await resetRaceFactory.DisposeAsync();
+        Assert.Equal(resetRaceMetrics.CreatedCount, resetRaceMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, resetRaceMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, resetRaceMetrics.ActiveOpenCount);
+
+        // Part 4: >= 1000 iterations of SimulateGatewayDrop() + Barrier(2) Get vs ReleaseConnectionAsync
+        var releaseRaceMetrics = new SyntheticDriverMetrics();
+        var releaseRaceFactory = new SyntheticDriverFactory(
+            EDb.Redis,
+            new SyntheticConnectOption("singleton-invalid-get-vs-release"),
+            ResetRacePoolSize,
+            EDbPoolStrategy.MultiplexedSingleton,
+            releaseRaceMetrics,
+            asyncYieldOnConnect: true,
+            asyncYieldOnDisconnect: true);
+
+        for (int iteration = ZeroCount; iteration < SingletonInvalidSessionRaceIterations; iteration++)
+        {
+            var conn = await releaseRaceFactory.GetConnectionAsync(CancellationToken.None);
+            Assert.NotNull(conn);
+            Assert.IsType<SyntheticPoolDriver>(conn!.Driver).SimulateGatewayDrop();
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    _ = await releaseRaceFactory.GetConnectionAsync(CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var releaseTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await releaseRaceFactory.ReleaseConnectionAsync(conn);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getTask, releaseTask);
+        }
+
+        await releaseRaceFactory.DisposeAsync();
+
+        Assert.Empty(unexpectedExceptions);
+        Assert.Equal(releaseRaceMetrics.CreatedCount, releaseRaceMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, releaseRaceMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, releaseRaceMetrics.ActiveOpenCount);
+
+        output.WriteLine(
+            $"[PASS] MultiplexedSingleton Get+Dispose/Reset ({ConcurrentResetAndDisposeRaceIterations}x2) and invalid-session Get vs Reset/Release ({SingletonInvalidSessionRaceIterations}x2) completed with 0 leaks, 0 double-disposes, and 0 open drivers.");
+    }
+
+    [Fact]
+    public async Task BoundedFactoryPool_ConcurrentGetSelfCreateDispose_WithAsyncDisconnectDelay_ShouldDrainAllBeforeDisposeCompletes()
+    {
+        var unexpectedExceptions = new ConcurrentQueue<Exception>();
+
+        for (int iteration = ZeroCount; iteration < BoundedSelfCreateDisposeRaceIterations; iteration++)
+        {
+            var metrics = new SyntheticDriverMetrics();
+            var factory = new SyntheticDriverFactory(
+                EDb.Sqlite,
+                new SyntheticConnectOption($"bounded-selfcreate-dispose-{iteration}"),
+                ThreeWayRacePoolSize,
+                EDbPoolStrategy.BoundedFactoryPool,
+                metrics,
+                asyncYieldOnDisconnect: true,
+                asyncDisconnectDelayMs: AsyncDisconnectDelayMs);
+
+            // Seed idle connections so CreateConnections() triggers async background disconnect/dispose.
+            var seededList = new List<NpOnDbConnection>(PreResetIdleSeedCount);
+            for (int i = ZeroCount; i < PreResetIdleSeedCount; i++)
+            {
+                var seeded = await factory.GetConnectionAsync(CancellationToken.None);
+                Assert.NotNull(seeded);
+                seededList.Add(seeded!);
+            }
+
+            foreach (var seeded in seededList)
+            {
+                await factory.ReleaseConnectionAsync(seeded);
+            }
+
+            using var barrier = new Barrier(ThreeWayRaceBarrierParticipants);
+            var getTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    var conn = await factory.GetConnectionAsync(CancellationToken.None);
+                    if (conn != null)
+                    {
+                        await factory.ReleaseConnectionAsync(conn);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected when DisposeAsync wins before Get completes.
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var selfCreateTask = Task.Run(() =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    factory.CreateConnections(ThreeWayRacePoolSize);
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(getTask, selfCreateTask, disposeTask);
+
+            // Immediate check (no delay): DisposeAsync must have awaited every tracked background disconnect/dispose.
+            Assert.Equal(ZeroCount, metrics.ActiveOpenCount);
+            Assert.Equal(ZeroCount, metrics.DoubleDisposeCount);
+            Assert.Equal(metrics.CreatedCount, metrics.DisposeCount);
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+                await factory.GetConnectionAsync(CancellationToken.None));
+        }
+
+        Assert.Empty(unexpectedExceptions);
+        output.WriteLine(
+            $"[PASS] BoundedFactoryPool Get+CreateConnections+DisposeAsync ({BoundedSelfCreateDisposeRaceIterations} Barrier(3), {AsyncDisconnectDelayMs}ms async disconnect) drained 100% of background disposals before DisposeAsync returned.");
+    }
+
+    [Fact]
+    public async Task BaseDbFactoryWrapper_DisposedFactory_ShouldFailFastWithObjectDisposedExceptionWithout30sStall()
+    {
+        var strategies = new (EDb DbType, EDbPoolStrategy Strategy)[]
+        {
+            (EDb.Postgres, EDbPoolStrategy.NativeDriverPool),
+            (EDb.Redis, EDbPoolStrategy.MultiplexedSingleton),
+            (EDb.Sqlite, EDbPoolStrategy.BoundedFactoryPool),
+        };
+
+        foreach (var (dbType, strategy) in strategies)
+        {
+            var metrics = new SyntheticDriverMetrics();
+            var option = new SyntheticConnectOption($"disposed-wrapper-{strategy}");
+            option.SetSessionTimeout(DisposedFactorySessionTimeoutSeconds);
+
+            var factory = new SyntheticDriverFactory(
+                dbType,
+                option,
+                SmallPoolSize,
+                strategy,
+                metrics);
+            var wrapper = new TestFactoryWrapper(factory);
+
+            await factory.DisposeAsync();
+            Assert.True(factory.IsDisposed);
+
+            var execSw = Stopwatch.StartNew();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => wrapper.ExecuteAsync("SELECT 1", []));
+            execSw.Stop();
+            Assert.True(execSw.ElapsedMilliseconds < DisposedFactoryFailFastMaxMs,
+                $"ExecuteAsync on disposed {strategy} factory stalled for {execSw.ElapsedMilliseconds}ms (expected < {DisposedFactoryFailFastMaxMs}ms).");
+
+            var querySw = Stopwatch.StartNew();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                wrapper.QueryAsync<SyntheticQueryRow>("SELECT id, label FROM items"));
+            querySw.Stop();
+            Assert.True(querySw.ElapsedMilliseconds < DisposedFactoryFailFastMaxMs,
+                $"QueryAsync on disposed {strategy} factory stalled for {querySw.ElapsedMilliseconds}ms (expected < {DisposedFactoryFailFastMaxMs}ms).");
+
+            var txSw = Stopwatch.StartNew();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => wrapper.ExecuteWithTransaction([]));
+            txSw.Stop();
+            Assert.True(txSw.ElapsedMilliseconds < DisposedFactoryFailFastMaxMs,
+                $"ExecuteWithTransaction on disposed {strategy} factory stalled for {txSw.ElapsedMilliseconds}ms (expected < {DisposedFactoryFailFastMaxMs}ms).");
+
+            Assert.Equal(ZeroCount, metrics.ExecuteCount);
+        }
+
+        // Non-disposed factory with transient driver ObjectDisposedException must still retry and recover.
+        var transientMetrics = new SyntheticDriverMetrics();
+        var transientInnerFactory = new SyntheticDriverFactory(
+            EDb.Postgres,
+            new SyntheticConnectOption("transient-ode-retry"),
+            SmallPoolSize,
+            EDbPoolStrategy.NativeDriverPool,
+            transientMetrics);
+        var transientFactory = new TransientObjectDisposedDriverFactory(transientInnerFactory);
+        var transientWrapper = new TestFactoryWrapper(transientFactory);
+
+        var recovered = await transientWrapper.ExecuteAsync("SELECT 1", []);
+        Assert.NotNull(recovered);
+        Assert.True(recovered!.Status);
+        Assert.Equal(ExpectedRetryAttemptTotal, transientFactory.GetConnectionCallCount);
+        await transientInnerFactory.DisposeAsync();
+
+        output.WriteLine(
+            $"[PASS] BaseDbFactoryWrapper fails fast with ObjectDisposedException (< {DisposedFactoryFailFastMaxMs}ms) across all 3 pool strategies when disposed, while preserving transient ObjectDisposedException retry when non-disposed.");
+    }
+
+    [Fact]
+    public async Task ResolvePoolStrategy_ConcurrentAndPostDispose_ShouldNotCreateOrLeaveUnawaitedDisconnects()
+    {
+        var unexpectedExceptions = new ConcurrentQueue<Exception>();
+        var strategies = new (EDb DbType, EDbPoolStrategy Strategy)[]
+        {
+            (EDb.Sqlite, EDbPoolStrategy.BoundedFactoryPool),
+            (EDb.Postgres, EDbPoolStrategy.NativeDriverPool),
+            (EDb.Redis, EDbPoolStrategy.MultiplexedSingleton),
+        };
+
+        // Part 1: >= 300 Barrier(2) iterations racing PoolStrategy vs DisposeAsync with 5 ms async disconnect.
+        for (int iteration = ZeroCount; iteration < ResolvePoolStrategyRaceIterations; iteration++)
+        {
+            var (dbType, strategy) = strategies[iteration % strategies.Length];
+            var metrics = new SyntheticDriverMetrics();
+            var factory = new SyntheticDriverFactory(
+                dbType,
+                new SyntheticConnectOption($"resolve-strategy-race-{iteration}"),
+                ResetRacePoolSize,
+                strategy,
+                metrics,
+                asyncYieldOnDisconnect: true,
+                asyncDisconnectDelayMs: AsyncDisconnectDelayMs);
+
+            using var barrier = new Barrier(ResetRaceBarrierParticipants);
+            var strategyTask = Task.Run(() =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    _ = factory.PoolStrategy;
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+            var disposeTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                try
+                {
+                    await factory.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    unexpectedExceptions.Enqueue(ex);
+                }
+            });
+
+            await Task.WhenAll(strategyTask, disposeTask);
+
+            // Immediate check (no delay): every created shell must have completed DisconnectAsync and DisposeAsyncCore.
+            Assert.Equal(metrics.CreatedCount, metrics.DisconnectCompletedCount);
+            Assert.Equal(metrics.CreatedCount, metrics.DisposeCount);
+            Assert.Equal(ZeroCount, metrics.DoubleDisposeCount);
+            Assert.Equal(ZeroCount, metrics.ActiveOpenCount);
+
+            int createdAfterDispose = metrics.CreatedCount;
+            _ = factory.PoolStrategy;
+            Assert.Equal(createdAfterDispose, metrics.CreatedCount);
+            Assert.Equal(metrics.CreatedCount, metrics.DisconnectCompletedCount);
+        }
+
+        // Part 2: Post-dispose PoolStrategy access on fresh factories must create 0 drivers.
+        for (int i = ZeroCount; i < PostDisposePoolStrategyProbeCount; i++)
+        {
+            var (dbType, strategy) = strategies[i % strategies.Length];
+            var metrics = new SyntheticDriverMetrics();
+            var factory = new SyntheticDriverFactory(
+                dbType,
+                new SyntheticConnectOption($"post-dispose-strategy-{i}"),
+                ResetRacePoolSize,
+                strategy,
+                metrics,
+                asyncYieldOnDisconnect: true,
+                asyncDisconnectDelayMs: AsyncDisconnectDelayMs);
+
+            await factory.DisposeAsync();
+            Assert.Equal(ZeroCount, metrics.CreatedCount);
+
+            _ = factory.PoolStrategy;
+            _ = factory.ValidConnections;
+            _ = factory.GetConnectionNumbers;
+
+            Assert.Equal(ZeroCount, metrics.CreatedCount);
+            Assert.Equal(ZeroCount, metrics.DisconnectCompletedCount);
+        }
+
+        // Part 3: Reset() + DisposeAsync() + PoolStrategy (and post-dispose Reset() + PoolStrategy) must create 0 new drivers.
+        foreach (var (dbType, strategy) in strategies)
+        {
+            var metrics = new SyntheticDriverMetrics();
+            var factory = new SyntheticDriverFactory(
+                dbType,
+                new SyntheticConnectOption($"reset-dispose-strategy-{strategy}"),
+                ResetRacePoolSize,
+                strategy,
+                metrics,
+                asyncYieldOnDisconnect: true,
+                asyncDisconnectDelayMs: AsyncDisconnectDelayMs);
+
+            Assert.Equal(strategy, factory.PoolStrategy);
+            await factory.Reset();
+            await factory.DisposeAsync();
+
+            int createdBeforePostDispose = metrics.CreatedCount;
+            Assert.Equal(createdBeforePostDispose, metrics.DisconnectCompletedCount);
+            Assert.Equal(createdBeforePostDispose, metrics.DisposeCount);
+
+            _ = factory.PoolStrategy;
+            await factory.Reset();
+            _ = factory.PoolStrategy;
+
+            Assert.Equal(createdBeforePostDispose, metrics.CreatedCount);
+            Assert.Equal(createdBeforePostDispose, metrics.DisconnectCompletedCount);
+        }
+
+        Assert.Empty(unexpectedExceptions);
+        output.WriteLine(
+            $"[PASS] ResolvePoolStrategy concurrent ({ResolvePoolStrategyRaceIterations} Barrier(2) iterations, {AsyncDisconnectDelayMs}ms disconnect), post-dispose ({PostDisposePoolStrategyProbeCount}x), and Reset+DisposeAsync+PoolStrategy completed with 0 unawaited disconnects and 0 post-dispose drivers.");
+    }
+
+    [Fact]
+    public async Task ResolvePoolStrategy_ConcurrentReadsVsReset_ShouldNeverTearOrReturnWrongStrategy()
+    {
+        var targets = new (EDb DbType, EDbPoolStrategy ExpectedStrategy)[]
+        {
+            (EDb.Redis, EDbPoolStrategy.MultiplexedSingleton),
+            (EDb.Postgres, EDbPoolStrategy.NativeDriverPool),
+        };
+
+        foreach (var (dbType, expectedStrategy) in targets)
+        {
+            var metrics = new SyntheticDriverMetrics();
+            var factory = new SyntheticDriverFactory(
+                dbType,
+                new SyntheticConnectOption($"torn-read-{dbType}"),
+                ResetRacePoolSize,
+                expectedStrategy,
+                metrics);
+
+            Assert.Equal(expectedStrategy, factory.PoolStrategy);
+
+            int stop = ZeroCount;
+            long tornObservations = ZeroCount;
+            long readObservations = ZeroCount;
+            long resetIterations = ZeroCount;
+            var tornValues = new ConcurrentQueue<EDbPoolStrategy>();
+            var unexpectedExceptions = new ConcurrentQueue<Exception>();
+
+            var readers = Enumerable.Range(ZeroCount, PoolStrategyTornReadReaderCount)
+                .Select(_ => Task.Run(() =>
+                {
+                    while (Volatile.Read(ref stop) == ZeroCount)
+                    {
+                        try
+                        {
+                            var observed = factory.PoolStrategy;
+                            Interlocked.Increment(ref readObservations);
+                            if (observed != expectedStrategy)
+                            {
+                                Interlocked.Increment(ref tornObservations);
+                                tornValues.Enqueue(observed);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            unexpectedExceptions.Enqueue(ex);
+                        }
+                    }
+                }))
+                .ToArray();
+
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < PoolStrategyTornReadDurationMs
+                   || resetIterations < PoolStrategyTornReadMinResetIterations)
+            {
+                await factory.Reset(false);
+                resetIterations++;
+            }
+
+            Volatile.Write(ref stop, SingleCount);
+            await Task.WhenAll(readers);
+            await factory.DisposeAsync();
+
+            Assert.Empty(unexpectedExceptions);
+            Assert.Equal(ZeroCount, Interlocked.Read(ref tornObservations));
+            Assert.Empty(tornValues);
+            Assert.True(resetIterations >= PoolStrategyTornReadMinResetIterations);
+            Assert.True(Interlocked.Read(ref readObservations) > ZeroCount);
+            Assert.Equal(metrics.CreatedCount, metrics.DisposeCount);
+            Assert.Equal(ZeroCount, metrics.DoubleDisposeCount);
+            Assert.Equal(ZeroCount, metrics.ActiveOpenCount);
+
+            output.WriteLine(
+                $"[PASS] {dbType} ({expectedStrategy}) concurrent PoolStrategy reads ({Interlocked.Read(ref readObservations):N0} reads) vs Reset(false) ({resetIterations:N0} resets over {sw.ElapsedMilliseconds} ms) had 0 torn observations.");
+        }
+    }
+
+    [Fact]
+    public async Task ReleaseConnectionAsync_AfterResetWithParametersOrWithDatabaseType_ShouldRouteByActiveLeaseOwnershipWithoutLeaking()
+    {
+        var checkedOutNativeField = typeof(BaseDbDriverFactory).GetField(
+            "_checkedOutNativeConnections",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        var checkedOutBoundedField = typeof(BaseDbDriverFactory).GetField(
+            "_checkedOutConnections",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        var poolGenerationField = typeof(BaseDbDriverFactory).GetField(
+            "_poolGeneration",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(checkedOutNativeField);
+        Assert.NotNull(checkedOutBoundedField);
+        Assert.NotNull(poolGenerationField);
+
+        // 1. NativeDriverPool checkout -> Reset(isResetParameters: true) -> ReleaseConnectionAsync -> DisposeAsync
+        var nativeResetMetrics = new SyntheticDriverMetrics();
+        var nativeResetFactory = new SyntheticDriverFactory(
+            EDb.Postgres,
+            new SyntheticConnectOption("bug-t5-22-native-reset-true"),
+            SmallPoolSize,
+            EDbPoolStrategy.NativeDriverPool,
+            nativeResetMetrics,
+            followDbTypeStrategy: true);
+
+        var nativeResetConn = await nativeResetFactory.GetConnectionAsync(CancellationToken.None);
+        Assert.NotNull(nativeResetConn);
+        Assert.True(nativeResetConn!.Driver.IsValidSession);
+
+        var nativeResetCheckedOut = Assert.IsAssignableFrom<ICollection>(checkedOutNativeField!.GetValue(nativeResetFactory));
+        Assert.Single(nativeResetCheckedOut);
+
+        await nativeResetFactory.Reset(isResetParameters: true);
+        Assert.Equal(EDbPoolStrategy.BoundedFactoryPool, nativeResetFactory.PoolStrategy);
+
+        await nativeResetFactory.ReleaseConnectionAsync(nativeResetConn);
+        Assert.False(nativeResetConn.Driver.IsValidSession);
+        Assert.Empty(nativeResetCheckedOut);
+
+        await nativeResetFactory.DisposeAsync();
+        Assert.Equal(nativeResetMetrics.CreatedCount, nativeResetMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, nativeResetMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, nativeResetMetrics.ActiveOpenCount);
+
+        // 2. NativeDriverPool checkout -> WithDatabaseType(EDb.Redis) -> ReleaseConnectionAsync -> DisposeAsync
+        var nativeMutateMetrics = new SyntheticDriverMetrics();
+        var nativeMutateFactory = new SyntheticDriverFactory(
+            EDb.Postgres,
+            new SyntheticConnectOption("bug-t5-22-native-with-redis"),
+            SmallPoolSize,
+            EDbPoolStrategy.NativeDriverPool,
+            nativeMutateMetrics,
+            followDbTypeStrategy: true);
+
+        var nativeMutateConn = await nativeMutateFactory.GetConnectionAsync(CancellationToken.None);
+        Assert.NotNull(nativeMutateConn);
+        Assert.True(nativeMutateConn!.Driver.IsValidSession);
+
+        var nativeMutateCheckedOut = Assert.IsAssignableFrom<ICollection>(checkedOutNativeField.GetValue(nativeMutateFactory));
+        Assert.Single(nativeMutateCheckedOut);
+
+        nativeMutateFactory.WithDatabaseType(EDb.Redis);
+        Assert.Equal(EDbPoolStrategy.MultiplexedSingleton, nativeMutateFactory.PoolStrategy);
+
+        await nativeMutateFactory.ReleaseConnectionAsync(nativeMutateConn);
+        Assert.False(nativeMutateConn.Driver.IsValidSession);
+        Assert.Empty(nativeMutateCheckedOut);
+
+        await nativeMutateFactory.DisposeAsync();
+        Assert.Equal(nativeMutateMetrics.CreatedCount, nativeMutateMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, nativeMutateMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, nativeMutateMetrics.ActiveOpenCount);
+
+        // 3. BoundedFactoryPool (synthetic DuckDb) checkout -> WithDatabaseType(EDb.Postgres) -> ReleaseConnectionAsync -> DisposeAsync
+        var boundedMutateMetrics = new SyntheticDriverMetrics();
+        var boundedMutateFactory = new SyntheticDriverFactory(
+            EDb.DuckDb,
+            new SyntheticConnectOption("bug-t5-22-bounded-with-postgres"),
+            SingleCount,
+            EDbPoolStrategy.BoundedFactoryPool,
+            boundedMutateMetrics,
+            followDbTypeStrategy: true);
+
+        var boundedMutateConn = await boundedMutateFactory.GetConnectionAsync(CancellationToken.None);
+        Assert.NotNull(boundedMutateConn);
+        Assert.True(boundedMutateConn!.Driver.IsValidSession);
+
+        var syntheticLeaseGen = poolGenerationField!.GetValue(boundedMutateFactory);
+        Assert.NotNull(syntheticLeaseGen);
+        var syntheticSemaphoreProp = syntheticLeaseGen!.GetType().GetProperty(
+            "Semaphore",
+            BindingFlags.Instance | BindingFlags.Public);
+        Assert.NotNull(syntheticSemaphoreProp);
+        var syntheticLeaseSemaphore = Assert.IsType<SemaphoreSlim>(syntheticSemaphoreProp!.GetValue(syntheticLeaseGen));
+        Assert.Equal(ZeroCount, syntheticLeaseSemaphore.CurrentCount);
+
+        boundedMutateFactory.WithDatabaseType(EDb.Postgres);
+        Assert.Equal(EDbPoolStrategy.NativeDriverPool, boundedMutateFactory.PoolStrategy);
+
+        await boundedMutateFactory.ReleaseConnectionAsync(boundedMutateConn);
+        Assert.False(boundedMutateConn.Driver.IsValidSession);
+        Assert.Equal(SingleCount, syntheticLeaseSemaphore.CurrentCount);
+        Assert.Empty(Assert.IsAssignableFrom<ICollection>(checkedOutBoundedField!.GetValue(boundedMutateFactory)));
+
+        await boundedMutateFactory.DisposeAsync();
+        Assert.Equal(boundedMutateMetrics.CreatedCount, boundedMutateMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, boundedMutateMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, boundedMutateMetrics.ActiveOpenCount);
+
+        // 4. Real production GenericDbDriverFactory(EDb.DuckDb, DataSource=:memory:) checkout -> WithDatabaseType(EDb.Postgres) -> ReleaseConnectionAsync -> DisposeAsync
+        var duckOptions = new DuckDbConnectOptions();
+        duckOptions.SetConnectionString("DataSource=:memory:");
+        var realFactory = new GenericDbDriverFactory(EDb.DuckDb, duckOptions, SingleCount);
+        Assert.Equal(EDbPoolStrategy.BoundedFactoryPool, realFactory.PoolStrategy);
+
+        var realConn = await realFactory.GetConnectionAsync(CancellationToken.None);
+        Assert.NotNull(realConn);
+        Assert.True(realConn!.Driver.IsValidSession);
+
+        var realCheckedOut = Assert.IsAssignableFrom<ICollection>(checkedOutBoundedField.GetValue(realFactory));
+        Assert.Single(realCheckedOut);
+
+        var realLeaseGen = poolGenerationField.GetValue(realFactory);
+        Assert.NotNull(realLeaseGen);
+        var realSemaphoreProp = realLeaseGen!.GetType().GetProperty(
+            "Semaphore",
+            BindingFlags.Instance | BindingFlags.Public);
+        Assert.NotNull(realSemaphoreProp);
+        var realLeaseSemaphore = Assert.IsType<SemaphoreSlim>(realSemaphoreProp!.GetValue(realLeaseGen));
+        Assert.Equal(ZeroCount, realLeaseSemaphore.CurrentCount);
+
+        realFactory.WithDatabaseType(EDb.Postgres);
+        Assert.Equal(EDbPoolStrategy.NativeDriverPool, realFactory.PoolStrategy);
+
+        await realFactory.ReleaseConnectionAsync(realConn);
+        Assert.False(realConn.Driver.IsValidSession);
+        Assert.Empty(realCheckedOut);
+        Assert.Equal(SingleCount, realLeaseSemaphore.CurrentCount);
+
+        await realFactory.DisposeAsync();
+
+        // 5. MultiplexedSingleton (synthetic Redis) checkout -> Reset(isResetParameters: true) & WithDatabaseType(EDb.Postgres) -> ReleaseConnectionAsync -> DisposeAsync
+        var singletonResetMetrics = new SyntheticDriverMetrics();
+        var singletonResetFactory = new SyntheticDriverFactory(
+            EDb.Redis,
+            new SyntheticConnectOption("bug-t5-22-singleton-reset-true"),
+            SingleCount,
+            EDbPoolStrategy.MultiplexedSingleton,
+            singletonResetMetrics,
+            followDbTypeStrategy: true);
+
+        var singletonResetConn = await singletonResetFactory.GetConnectionAsync(CancellationToken.None);
+        Assert.NotNull(singletonResetConn);
+        Assert.True(singletonResetConn!.Driver.IsValidSession);
+
+        await singletonResetFactory.Reset(isResetParameters: true);
+        await singletonResetFactory.ReleaseConnectionAsync(singletonResetConn);
+        Assert.False(singletonResetConn.Driver.IsValidSession);
+        await singletonResetFactory.DisposeAsync();
+        Assert.Equal(singletonResetMetrics.CreatedCount, singletonResetMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, singletonResetMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, singletonResetMetrics.ActiveOpenCount);
+
+        var singletonMutateMetrics = new SyntheticDriverMetrics();
+        var singletonMutateFactory = new SyntheticDriverFactory(
+            EDb.Redis,
+            new SyntheticConnectOption("bug-t5-22-singleton-with-postgres"),
+            SingleCount,
+            EDbPoolStrategy.MultiplexedSingleton,
+            singletonMutateMetrics,
+            followDbTypeStrategy: true);
+
+        var singletonMutateConn = await singletonMutateFactory.GetConnectionAsync(CancellationToken.None);
+        Assert.NotNull(singletonMutateConn);
+        Assert.True(singletonMutateConn!.Driver.IsValidSession);
+
+        singletonMutateFactory.WithDatabaseType(EDb.Postgres);
+        Assert.Equal(EDbPoolStrategy.NativeDriverPool, singletonMutateFactory.PoolStrategy);
+        await singletonMutateFactory.ReleaseConnectionAsync(singletonMutateConn);
+        Assert.False(singletonMutateConn.Driver.IsValidSession);
+        await singletonMutateFactory.DisposeAsync();
+        Assert.Equal(singletonMutateMetrics.CreatedCount, singletonMutateMetrics.DisposeCount);
+        Assert.Equal(ZeroCount, singletonMutateMetrics.DoubleDisposeCount);
+        Assert.Equal(ZeroCount, singletonMutateMetrics.ActiveOpenCount);
+
+        output.WriteLine(
+            "[PASS] BUG-T5-22 regression verified: ReleaseConnectionAsync routes by active lease ownership across Reset(isResetParameters: true) and WithDatabaseType(...) on NativeDriverPool, BoundedFactoryPool, MultiplexedSingleton, and real GenericDbDriverFactory(EDb.DuckDb) with 0 leaks and semaphore permit released.");
     }
 
     #endregion
@@ -1035,6 +2450,9 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         private int _maxObservedActiveOpenCount;
         private int _activeExecuteCount;
         private int _maxObservedConcurrentExecutes;
+        private int _disposeCount;
+        private int _doubleDisposeCount;
+        private int _disconnectCompletedCount;
 
         public ConcurrentDictionary<int, byte> OpenedDriverIds { get; } = new();
 
@@ -1045,6 +2463,9 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         public int ActiveOpenCount => Volatile.Read(ref _activeOpenCount);
         public int MaxObservedActiveOpenCount => Volatile.Read(ref _maxObservedActiveOpenCount);
         public int MaxObservedConcurrentExecutes => Volatile.Read(ref _maxObservedConcurrentExecutes);
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public int DoubleDisposeCount => Volatile.Read(ref _doubleDisposeCount);
+        public int DisconnectCompletedCount => Volatile.Read(ref _disconnectCompletedCount);
 
         public int NextDriverId()
         {
@@ -1076,6 +2497,20 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         public void RecordExecuteEnd()
         {
             Interlocked.Decrement(ref _activeExecuteCount);
+        }
+
+        public void RecordDispose(int perDriverDisposeCallCount)
+        {
+            Interlocked.Increment(ref _disposeCount);
+            if (perDriverDisposeCallCount > SingleCount)
+            {
+                Interlocked.Increment(ref _doubleDisposeCount);
+            }
+        }
+
+        public void RecordDisconnectCompleted()
+        {
+            Interlocked.Increment(ref _disconnectCompletedCount);
         }
 
         private static void UpdateMax(ref int target, int candidate)
@@ -1113,7 +2548,11 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         private readonly EDbPoolStrategy _strategy;
         private readonly int _asyncWorkDelayMs;
         private readonly Func<SyntheticPoolDriver, IBaseNpOnDbCommand?, Task<INpOnWrapperResult>>? _onExecute;
+        private readonly bool _asyncYieldOnConnect;
+        private readonly bool _asyncYieldOnDisconnect;
+        private readonly int _asyncDisconnectDelayMs;
         private int _isOpenState;
+        private int _disposeCoreCount;
 
         public int DriverId { get; }
         public DateTime? ForcedCreatedUtc { get; set; }
@@ -1131,13 +2570,19 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
             SyntheticDriverMetrics metrics,
             EDbPoolStrategy strategy,
             int asyncWorkDelayMs,
-            Func<SyntheticPoolDriver, IBaseNpOnDbCommand?, Task<INpOnWrapperResult>>? onExecute)
+            Func<SyntheticPoolDriver, IBaseNpOnDbCommand?, Task<INpOnWrapperResult>>? onExecute,
+            bool asyncYieldOnDisconnect = false,
+            bool asyncYieldOnConnect = false,
+            int asyncDisconnectDelayMs = ZeroCount)
             : base(option)
         {
             _metrics = metrics;
             _strategy = strategy;
             _asyncWorkDelayMs = asyncWorkDelayMs;
             _onExecute = onExecute;
+            _asyncYieldOnDisconnect = asyncYieldOnDisconnect;
+            _asyncYieldOnConnect = asyncYieldOnConnect;
+            _asyncDisconnectDelayMs = asyncDisconnectDelayMs;
             DriverId = metrics.NextDriverId();
         }
 
@@ -1149,25 +2594,45 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
             }
         }
 
-        public override Task ConnectAsync(CancellationToken cancellationToken)
+        public override async Task ConnectAsync(CancellationToken cancellationToken)
         {
+            if (_asyncYieldOnConnect)
+            {
+                await Task.Yield();
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             if (Interlocked.CompareExchange(ref _isOpenState, SingleCount, ZeroCount) == ZeroCount)
             {
                 _metrics.RecordOpen(DriverId);
             }
-
-            return Task.CompletedTask;
         }
 
-        public override Task DisconnectAsync()
+        public override async Task DisconnectAsync()
         {
+            if (_asyncYieldOnDisconnect)
+            {
+                await Task.Yield();
+            }
+
+            if (_asyncDisconnectDelayMs > ZeroCount)
+            {
+                await Task.Delay(_asyncDisconnectDelayMs).ConfigureAwait(false);
+            }
+
             if (Interlocked.Exchange(ref _isOpenState, ZeroCount) == SingleCount)
             {
                 _metrics.RecordClose();
             }
 
-            return Task.CompletedTask;
+            _metrics.RecordDisconnectCompleted();
+        }
+
+        protected override ValueTask DisposeAsyncCore()
+        {
+            int count = Interlocked.Increment(ref _disposeCoreCount);
+            _metrics.RecordDispose(count);
+            return base.DisposeAsyncCore();
         }
 
         public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
@@ -1212,6 +2677,10 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         private readonly EDbPoolStrategy _strategy;
         private readonly int _asyncWorkDelayMs;
         private readonly Func<SyntheticPoolDriver, IBaseNpOnDbCommand?, Task<INpOnWrapperResult>>? _onExecute;
+        private readonly bool _asyncYieldOnDisconnect;
+        private readonly bool _asyncYieldOnConnect;
+        private readonly int _asyncDisconnectDelayMs;
+        private readonly bool _followDbTypeStrategy;
 
         public SyntheticDriverFactory(
             EDb dbType,
@@ -1220,24 +2689,81 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
             EDbPoolStrategy strategy,
             SyntheticDriverMetrics metrics,
             int asyncWorkDelayMs = ZeroCount,
-            Func<SyntheticPoolDriver, IBaseNpOnDbCommand?, Task<INpOnWrapperResult>>? onExecute = null)
+            Func<SyntheticPoolDriver, IBaseNpOnDbCommand?, Task<INpOnWrapperResult>>? onExecute = null,
+            bool asyncYieldOnDisconnect = false,
+            bool asyncYieldOnConnect = false,
+            int asyncDisconnectDelayMs = ZeroCount,
+            bool followDbTypeStrategy = false)
             : base(dbType, option, connectionNumber)
         {
             _metrics = metrics;
             _strategy = strategy;
             _asyncWorkDelayMs = asyncWorkDelayMs;
             _onExecute = onExecute;
+            _asyncYieldOnDisconnect = asyncYieldOnDisconnect;
+            _asyncYieldOnConnect = asyncYieldOnConnect;
+            _asyncDisconnectDelayMs = asyncDisconnectDelayMs;
+            _followDbTypeStrategy = followDbTypeStrategy;
         }
 
         protected override NpOnDbConnection InitConnection()
         {
-            var driver = new SyntheticPoolDriver(Option!, _metrics, _strategy, _asyncWorkDelayMs, _onExecute);
+            var effectiveStrategy = _followDbTypeStrategy
+                ? (DbType ?? EDb.Unknown).GetPoolStrategy()
+                : _strategy;
+            var driver = new SyntheticPoolDriver(
+                Option!,
+                _metrics,
+                effectiveStrategy,
+                _asyncWorkDelayMs,
+                _onExecute,
+                _asyncYieldOnDisconnect,
+                _asyncYieldOnConnect,
+                _asyncDisconnectDelayMs);
             return new NpOnDbConnection<SyntheticPoolDriver>(driver);
         }
     }
 
     private sealed class TestFactoryWrapper(IDbDriverFactory factory)
         : BaseDbFactoryWrapper(factory, isUseCaching: false);
+
+    private sealed class TransientObjectDisposedDriverFactory(IDbDriverFactory inner) : IDbDriverFactory
+    {
+        private int _getConnectionCalls;
+        public int GetConnectionCallCount => Volatile.Read(ref _getConnectionCalls);
+        public bool IsDisposed => inner.IsDisposed;
+        public int GetAliveConnectionNumbers => inner.GetAliveConnectionNumbers;
+        public long ConnectionTimeoutSessions() => inner.ConnectionTimeoutSessions();
+        public int GetConnectionNumbers => inner.GetConnectionNumbers;
+        public EDb GetDbType() => inner.GetDbType();
+        public List<NpOnDbConnection>? ValidConnections => inner.ValidConnections;
+        public NpOnDbConnection? FirstValidConnection => inner.FirstValidConnection;
+        public string DriverOptionKey => inner.DriverOptionKey;
+        public EDbPoolStrategy PoolStrategy => inner.PoolStrategy;
+
+        public ValueTask<NpOnDbConnection?> GetConnectionAsync()
+            => GetConnectionAsync(CancellationToken.None);
+
+        public ValueTask<NpOnDbConnection?> GetConnectionAsync(CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _getConnectionCalls) == SingleCount)
+            {
+                return ValueTask.FromException<NpOnDbConnection?>(
+                    new ObjectDisposedException("TransientSocketPool"));
+            }
+
+            return inner.GetConnectionAsync(cancellationToken);
+        }
+
+        public void ReleaseConnection(NpOnDbConnection connection) => inner.ReleaseConnection(connection);
+        public ValueTask ReleaseConnectionAsync(NpOnDbConnection? connection) => inner.ReleaseConnectionAsync(connection);
+        public IDbDriverFactory WithDatabaseType(EDb eDb) => inner.WithDatabaseType(eDb);
+        public IDbDriverFactory WithOption(INpOnConnectOption option) => inner.WithOption(option);
+        public IDbDriverFactory CreateConnections(int connectionNumber = SingleCount) => inner.CreateConnections(connectionNumber);
+        public Task<IDbDriverFactory> Reset(bool isResetParameters = false) => inner.Reset(isResetParameters);
+        public Task<int> OpenConnections(int connectionNumber = SingleCount, bool isAutoFixConnectionNumber = true, bool isUseException = false)
+            => inner.OpenConnections(connectionNumber, isAutoFixConnectionNumber, isUseException);
+    }
 
     private sealed class RealSqliteDriverFactory(
         INpOnConnectOption option,

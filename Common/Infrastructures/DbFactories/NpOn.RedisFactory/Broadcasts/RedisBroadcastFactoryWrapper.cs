@@ -111,7 +111,7 @@ public class RedisBroadcastFactoryWrapper : IRedisBroadcastFactoryWrapper
 
                 var command = new RedisDbCommand(RedisChannel.Literal(handler.Channel), callback);
                 var result = await connection.Driver.Execute(command).ConfigureAwait(false);
-                if (!result?.Status ?? true)
+                if (!(result?.Status ?? false))
                 {
                     errors.Add($"Failed to subscribe to channel {handler.Channel}.");
                 }

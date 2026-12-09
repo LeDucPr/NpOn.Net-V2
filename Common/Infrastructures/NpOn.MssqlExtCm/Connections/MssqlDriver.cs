@@ -155,12 +155,16 @@ public class MssqlDriver : NpOnDbDriver
                 if (string.IsNullOrWhiteSpace(commandText))
                 {
                     results.Add(command, CreateFailResult(EDbError.Command));
-                    continue;
+                    break;
                 }
 
                 var res = await ExecuteReaderInternalAsync(commandText, parameters, transaction,
                     command.IsFetchKeyInfo);
                 results.Add(command, res);
+                if (!res.Status)
+                {
+                    break;
+                }
             }
 
             return results;
@@ -266,10 +270,17 @@ public class MssqlDriver : NpOnDbDriver
         {
             throw; // System.Data.Common.DbException
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (InvalidOperationException) when (!IsValidSession)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            throw new ObjectDisposedException("");
-            // return CreateFailResult(ex);
+            return CreateFailResult(ex);
         }
         finally
         {
@@ -457,6 +468,37 @@ public class MssqlDriver : NpOnDbDriver
         catch (Exception ex)
         {
             return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<SqlConnection, SqlTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                throw new InvalidOperationException("MSSQL connection is not valid or closed.");
+        }
+
+        await using var tx = (SqlTransaction)await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await action(Connection, tx, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
         finally
         {

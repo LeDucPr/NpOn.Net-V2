@@ -136,7 +136,13 @@ public class ContextService(
         return _serviceProvider.GetRequiredService<T>();
     }
 
-    public bool ValidateToken(string token, out ClaimsPrincipal? claimsPrincipal)
+    public bool ValidateToken(string token, out ClaimsPrincipal? claimsPrincipal) =>
+        ValidateTokenInternal(token, validateLifetime: true, out claimsPrincipal);
+
+    public bool TryValidateTokenIgnoringLifetime(string token, out ClaimsPrincipal? claimsPrincipal) =>
+        ValidateTokenInternal(token, validateLifetime: false, out claimsPrincipal);
+
+    private bool ValidateTokenInternal(string token, bool validateLifetime, out ClaimsPrincipal? claimsPrincipal)
     {
         var mySecret =
             Encoding.UTF8.GetBytes(EApplicationConfiguration.JwtTokensKey.GetAppSettingConfig().AsDefaultString());
@@ -159,7 +165,7 @@ public class ContextService(
                 ValidateAudience = isUseValidAudiences,
                 ValidIssuers = isUseValidIssuers ? validIssuers : null,
                 ValidAudiences = isUseValidAudiences ? validAudiences : null,
-                ValidateLifetime = true,
+                ValidateLifetime = validateLifetime,
                 ClockSkew = TimeSpan.FromSeconds(5),
             }, out SecurityToken validatedToken);
         }

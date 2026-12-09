@@ -9,6 +9,7 @@ namespace Common.Extensions.NpOn.Saga;
 public class SagaInboxEntityState
 {
     public ESagaEntityType EntityType { get; set; }
+    public string EntityTypeName { get; set; } = string.Empty;
     public long KeyHash { get; set; }
     public long LastAppliedVersion { get; set; }
     public string LastMessageId { get; set; } = string.Empty;
@@ -16,6 +17,9 @@ public class SagaInboxEntityState
     public bool IsQuarantined { get; set; }
     public int RetryCount { get; set; }
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+
+    public string ResolvedEntityType =>
+        !string.IsNullOrWhiteSpace(EntityTypeName) ? EntityTypeName : EntityType.ToString();
 
     /// <summary>
     /// Evaluates version transition taking into account retry counts and entity quarantine state.

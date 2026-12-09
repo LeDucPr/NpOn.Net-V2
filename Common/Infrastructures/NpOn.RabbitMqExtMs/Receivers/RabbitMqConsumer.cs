@@ -10,13 +10,14 @@ using RabbitMQ.Client.Events;
 
 namespace Common.Infrastructures.NpOn.RabbitMqExtMs.Receivers;
 
-public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsumer<T>, IDisposable
+public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsumer<T>, IAsyncDisposable, IDisposable
     where T : CommonMessageContent
 {
     private const int MaxConsumerRetries = 5;
     private const int BaseRetryBackoffMs = 100;
     private const int MaxRetryBackoffMs = 5_000;
     private const int MaxTrackedDeliveryAttempts = 10_000;
+    private const int BoundedAbortTimeoutMs = 500;
 
     private readonly ILogger<RabbitMqConsumer<T>>? _logger;
     private readonly IRabbitMqConnection _rabbitMqConnection;
@@ -36,6 +37,7 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
     private long _reconnectEpoch;
     private long _subscribedEpoch = -1;
     private int _recoveryLoopRunning;
+    private int _disposedInt;
     private volatile bool _disposed;
 
     public ERabbitMqResponseType ResponseType
@@ -66,14 +68,37 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
 
         AddHandler();
         _rabbitMqConnection.ReconnectedAsync += OnConnectionReconnectedAsync;
-        StartConsumeWithRecoveryAsync().GetAwaiter().GetResult();
     }
 
-    private async Task StartConsumeWithRecoveryAsync()
+    public Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        if (_disposed || cancellationToken.IsCancellationRequested)
+            return Task.CompletedTask;
+
+        return StartConsumeWithRecoveryAsync(cancellationToken);
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        if (_disposed)
+            return;
+
+        try { _consumerCts.Cancel(); } catch { }
+
+        var ch = Interlocked.Exchange(ref _subscribedChannel, null);
+        _connectionChannelAtSubscribe = null;
+        if (ch != null)
+        {
+            try { ch.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
+            await BoundedAbortChannelAsync(ch).ConfigureAwait(false);
+        }
+    }
+
+    private async Task StartConsumeWithRecoveryAsync(CancellationToken cancellationToken = default)
     {
         try
         {
-            await UseDefault().ConfigureAwait(false);
+            await UseDefaultInternalAsync(isDecompress: false, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -164,21 +189,34 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
         }, _consumerCts.Token);
     }
 
-    public async Task UseDefault(bool isDecompress = false)
+    public Task UseDefault(bool isDecompress = false)
+        => UseDefaultInternalAsync(isDecompress, CancellationToken.None);
+
+    private async Task UseDefaultInternalAsync(bool isDecompress, CancellationToken cancellationToken)
     {
-        if (!IsEnableType || _disposed)
+        if (!IsEnableType || _disposed || cancellationToken.IsCancellationRequested)
             return;
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_consumerCts.Token, cancellationToken);
+        var effectiveToken = linkedCts.Token;
 
         // Ensure connection OUTSIDE _consumeLock so ReconnectedAsync -> OnConnectionReconnectedAsync -> UseDefault()
         // never re-entrantly deadlocks on _consumeLock.
-        await _rabbitMqConnection.EnsureConnectedAsync().ConfigureAwait(false);
+        bool connected = await _rabbitMqConnection.EnsureConnectedAsync(effectiveToken).ConfigureAwait(false);
+        if (_disposed || effectiveToken.IsCancellationRequested)
+            return;
+        if (!connected)
+            throw new InvalidOperationException("RabbitMQ connection is not established.");
 
-        await _consumeLock.WaitAsync(_consumerCts.Token).ConfigureAwait(false);
+        bool lockTaken = false;
         bool prevInUseDefault = _inUseDefaultFlow.Value;
-        _inUseDefaultFlow.Value = true;
         try
         {
-            if (_disposed)
+            await _consumeLock.WaitAsync(effectiveToken).ConfigureAwait(false);
+            lockTaken = true;
+            _inUseDefaultFlow.Value = true;
+
+            if (_disposed || effectiveToken.IsCancellationRequested)
                 return;
 
             var routingKey = await _rabbitMqConnection.AddDefaultQueue(
@@ -203,48 +241,104 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
                 _subscribedChannel = null;
                 _connectionChannelAtSubscribe = null;
                 try { oldChannel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
-                try
+                if (!ReferenceEquals(oldChannel, currentConnChannel))
                 {
-                    if (!ReferenceEquals(oldChannel, currentConnChannel))
-                        await oldChannel.DisposeAsync().ConfigureAwait(false);
+                    await BoundedAbortChannelAsync(oldChannel).ConfigureAwait(false);
                 }
-                catch { }
             }
 
             // Dedicated per-consumer IChannel with ConsumerDispatchConcurrency = _prefetchCount
             IChannel channel = await _rabbitMqConnection
-                .CreateConsumerChannelAsync(_prefetchCount, _consumerCts.Token)
+                .CreateConsumerChannelAsync(_prefetchCount, effectiveToken)
                 .ConfigureAwait(false)
                 ?? throw new InvalidOperationException("RabbitMQ consumer channel unavailable.");
 
-            channel.ChannelShutdownAsync += OnSubscribedChannelShutdownAsync;
-
-            var consumer = new AsyncEventingBasicConsumer(channel);
-
-            await channel.BasicQosAsync(
-                prefetchSize: 0,
-                prefetchCount: _prefetchCount,
-                global: false).ConfigureAwait(false);
-
-            consumer.ReceivedAsync += async (_, ea) =>
+            try
             {
-                byte[] body = ea.Body.ToArray();
-                await ProcessDeliveryAsync(channel, ea, body, isDecompress).ConfigureAwait(false);
-            };
+                channel.ChannelShutdownAsync += OnSubscribedChannelShutdownAsync;
 
-            await channel.BasicConsumeAsync(
-                queue: routingKey,
-                autoAck: false,
-                consumer: consumer).ConfigureAwait(false);
+                var consumer = new AsyncEventingBasicConsumer(channel);
 
-            _subscribedChannel = channel;
-            _connectionChannelAtSubscribe = currentConnChannel;
-            _subscribedEpoch = currentEpoch;
+                await channel.BasicQosAsync(
+                    prefetchSize: 0,
+                    prefetchCount: _prefetchCount,
+                    global: false,
+                    cancellationToken: effectiveToken).ConfigureAwait(false);
+
+                consumer.ReceivedAsync += async (_, ea) =>
+                {
+                    byte[] body = ea.Body.ToArray();
+                    await ProcessDeliveryAsync(channel, ea, body, isDecompress).ConfigureAwait(false);
+                };
+
+                await channel.BasicConsumeAsync(
+                    queue: routingKey,
+                    autoAck: false,
+                    consumer: consumer,
+                    cancellationToken: effectiveToken).ConfigureAwait(false);
+
+                if (_disposed || effectiveToken.IsCancellationRequested)
+                {
+                    try { channel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
+                    await BoundedAbortChannelAsync(channel).ConfigureAwait(false);
+                    return;
+                }
+
+                _subscribedChannel = channel;
+                _connectionChannelAtSubscribe = currentConnChannel;
+                _subscribedEpoch = currentEpoch;
+            }
+            catch
+            {
+                try { channel.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
+                await BoundedAbortChannelAsync(channel).ConfigureAwait(false);
+                throw;
+            }
         }
         finally
         {
             _inUseDefaultFlow.Value = prevInUseDefault;
-            _consumeLock.Release();
+            if (lockTaken)
+            {
+                try { _consumeLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private static async Task BoundedAbortChannelAsync(IChannel? channel)
+    {
+        if (channel == null)
+            return;
+
+        try
+        {
+            var abortTask = Task.Run(async () =>
+            {
+                using var abortCts = new CancellationTokenSource(BoundedAbortTimeoutMs);
+                try
+                {
+                    await channel.AbortAsync(abortCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore abort errors on dropped channels.
+                }
+
+                try
+                {
+                    await channel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore dispose errors on dropped channels.
+                }
+            });
+
+            await Task.WhenAny(abortTask, Task.Delay(BoundedAbortTimeoutMs)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Bounded abort must never throw.
         }
     }
 
@@ -273,9 +367,20 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
             ? ea.BasicProperties.MessageId!
             : Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(body));
 
+        var deliveryMetadata = new RabbitMqDeliveryMetadata(
+            MessageId: !string.IsNullOrWhiteSpace(ea.BasicProperties?.MessageId)
+                ? ea.BasicProperties.MessageId
+                : (fullEvent.MessageId != Guid.Empty ? fullEvent.MessageId.ToString("D") : attemptKey),
+            EventType: fullEvent.EventType ?? ea.BasicProperties?.Type,
+            BrokerHeaders: ea.BasicProperties?.Headers,
+            EventHeaders: fullEvent.Headers);
+
         try
         {
-            await Handler(fullEvent.MessageContent).ConfigureAwait(false);
+            using (RabbitMqDeliveryContext.BeginScope(deliveryMetadata))
+            {
+                await Handler(fullEvent.MessageContent).ConfigureAwait(false);
+            }
             _deliveryAttempts.TryRemove(attemptKey, out _);
 
             if (_autoAck)
@@ -358,30 +463,69 @@ public abstract class RabbitMqConsumer<T> : RabbitMqComponent<T>, IRabbitMqConsu
         catch (Exception ex) { _logger?.LogDebug(ex, "SafeRejectAsync skipped due to closed channel."); }
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
+        if (Interlocked.Exchange(ref _disposedInt, 1) != 0)
+            return;
+
         _disposed = true;
         _rabbitMqConnection.ReconnectedAsync -= OnConnectionReconnectedAsync;
-        _consumerCts.Cancel();
+        try { _consumerCts.Cancel(); } catch { }
 
-        if (_subscribedChannel != null)
+        var ch = Interlocked.Exchange(ref _subscribedChannel, null);
+        _connectionChannelAtSubscribe = null;
+        if (ch != null)
         {
-            var ch = _subscribedChannel;
-            _subscribedChannel = null;
             try { ch.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
-            try { ch.CloseAsync().GetAwaiter().GetResult(); } catch { }
-            try { ch.Dispose(); } catch { }
+            await BoundedAbortChannelAsync(ch).ConfigureAwait(false);
         }
 
         _deliveryAttempts.Clear();
-        _consumerCts.Dispose();
-        _consumeLock.Dispose();
+        try { _consumerCts.Dispose(); } catch { }
+        try { _consumeLock.Dispose(); } catch { }
+
+        if (!_isExternalConnection)
+        {
+            if (_rabbitMqConnection is IAsyncDisposable asyncDisposableConnection)
+            {
+                await asyncDisposableConnection.DisposeAsync().ConfigureAwait(false);
+            }
+            else if (_rabbitMqConnection is IDisposable disposableConnection)
+            {
+                disposableConnection.Dispose();
+            }
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposedInt, 1) != 0)
+            return;
+
+        _disposed = true;
+        _rabbitMqConnection.ReconnectedAsync -= OnConnectionReconnectedAsync;
+        try { _consumerCts.Cancel(); } catch { }
+
+        var ch = Interlocked.Exchange(ref _subscribedChannel, null);
+        _connectionChannelAtSubscribe = null;
+        if (ch != null)
+        {
+            try { ch.ChannelShutdownAsync -= OnSubscribedChannelShutdownAsync; } catch { }
+            _ = Task.Run(() => BoundedAbortChannelAsync(ch));
+        }
+
+        _deliveryAttempts.Clear();
+        try { _consumerCts.Dispose(); } catch { }
+        try { _consumeLock.Dispose(); } catch { }
 
         if (!_isExternalConnection && _rabbitMqConnection is IDisposable disposableConnection)
         {
             disposableConnection.Dispose();
         }
+
+        GC.SuppressFinalize(this);
     }
 
     public abstract void AddHandler();

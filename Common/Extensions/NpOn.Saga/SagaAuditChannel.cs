@@ -50,6 +50,7 @@ public class SagaAuditChannel : IDisposable
 
     public void Complete()
     {
+        IsCompleted = true;
         _channel.Writer.TryComplete();
     }
 

@@ -1,19 +1,22 @@
-using Common.Extensions.NpOn.BaseDbFactory.CommandBuilders;
 using Common.Extensions.NpOn.BaseDbFactory.Generics;
-using Common.Extensions.NpOn.CommonBaseDomain;
-using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
+using Npgsql;
+using NpgsqlTypes;
 
 namespace Common.Infrastructures.DbFactories.NpOn.YugaByteFactory;
 
-public interface IYugaByteFactoryWrapper : IDbFactoryWrapper, IBaseDbCommandBuilder
+public interface IYugaByteFactoryWrapper : IBulkCapableFactoryWrapper
 {
-    Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
-    Task<INpOnWrapperResult?> Update<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
-    Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
-    Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain;
-    Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand);
-    Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName);
-    Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
-    Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain;
+    Task<INpOnWrapperResult?> BinaryCopy(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        IReadOnlyList<NpgsqlDbType>? columnTypes = null,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Typed BinaryCopy is not implemented by this IYugaByteFactoryWrapper.");
+
+    Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Interactive NpgsqlTransaction is not implemented by this IYugaByteFactoryWrapper.");
 }

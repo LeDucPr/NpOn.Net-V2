@@ -1,4 +1,5 @@
 ﻿using Common.Extensions.NpOn.BaseDbFactory.Generics;
+using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonScope.Interfaces;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 
@@ -9,8 +10,10 @@ public abstract class NpOnBaseTransactionPipeline : INpOnBaseTransactionPipeline
     protected bool _invoked; // = false;
     protected bool _isCompleted;
     protected string? _errorMessage;
+    protected Exception? _lastException;
+    protected EErrorCode? _errorCode;
     protected INpOnBaseTransactionPipeline? _next;
-    
+
     public void Next(INpOnBaseTransactionPipeline nextTransactionPipeline)
     {
         _next = nextTransactionPipeline;
@@ -20,6 +23,9 @@ public abstract class NpOnBaseTransactionPipeline : INpOnBaseTransactionPipeline
     {
         _invoked = false;
         _isCompleted = false;
+        _errorMessage = null;
+        _lastException = null;
+        _errorCode = null;
     }
 
     public abstract Task<INpOnBaseTransactionPipeline> Invoke();
@@ -29,20 +35,26 @@ public abstract class NpOnBaseTransactionPipeline : INpOnBaseTransactionPipeline
     {
         _next = nextTransactionPipeline;
         if (isNext)
-            await Invoke();
+            await Invoke().ConfigureAwait(false);
         return nextTransactionPipeline ?? this;
     }
 
-    public bool IsCompleted => _isCompleted | !_invoked; // Tránh khi chưa invoke gọi gây lỗi 
+    public bool IsCompleted => _isCompleted | !_invoked; // Avoid error when not yet invoked
     public string? ErrorMessage => _errorMessage;
+    public Exception? LastException => _lastException;
+    public EErrorCode? ErrorCode => _errorCode;
 
-    protected async Task TransactionPipelineWrapper(IDbFactoryWrapper? dbFactoryWrapper,    
+    protected async Task TransactionPipelineWrapper(
+        IDbFactoryWrapper? dbFactoryWrapper,
         IEnumerable<IBaseNpOnDbCommand>? commands,
-        Func<IDbFactoryWrapper?, IEnumerable<IBaseNpOnDbCommand>?, Task> transactionProcess
-    )
+        Func<IDbFactoryWrapper?, IEnumerable<IBaseNpOnDbCommand>?, Task> transactionProcess)
     {
         _invoked = true;
         _isCompleted = false;
+        _errorMessage = null;
+        _lastException = null;
+        _errorCode = null;
+
         try
         {
             var commandList = commands?.ToList();
@@ -60,12 +72,15 @@ public abstract class NpOnBaseTransactionPipeline : INpOnBaseTransactionPipeline
                 return;
             }
 
-            await transactionProcess(dbFactoryWrapper, commandList);
+            await transactionProcess(dbFactoryWrapper, commandList).ConfigureAwait(false);
             _isCompleted = true;
         }
-        catch
+        catch (Exception ex)
         {
-            // ignored
+            _isCompleted = false;
+            _errorMessage = ex.Message;
+            _lastException = ex;
+            _errorCode = TryExtractErrorCode(ex);
         }
     }
 
@@ -73,6 +88,9 @@ public abstract class NpOnBaseTransactionPipeline : INpOnBaseTransactionPipeline
     {
         _invoked = true;
         _isCompleted = false;
+        _errorMessage = null;
+        _lastException = null;
+        _errorCode = null;
 
         try
         {
@@ -82,20 +100,59 @@ public abstract class NpOnBaseTransactionPipeline : INpOnBaseTransactionPipeline
                 return;
             }
 
-            var ok = await processFunc();
+            var ok = await processFunc().ConfigureAwait(false);
             _isCompleted = ok;
 
             if (!ok)
             {
                 _errorMessage = "Pipeline step returned false";
-                // return;
             }
         }
         catch (Exception ex)
         {
             _isCompleted = false;
             _errorMessage = $"Pipeline step failed: {ex.Message}";
+            _lastException = ex;
+            _errorCode = TryExtractErrorCode(ex);
         }
     }
 
+    protected static EErrorCode? TryExtractErrorCode(Exception ex)
+    {
+        const int maxTraversalNodes = 64;
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        var queue = new Queue<Exception>();
+        int visitedCount = 0;
+
+        if (visited.Add(ex))
+            queue.Enqueue(ex);
+
+        while (queue.Count > 0 && visitedCount < maxTraversalNodes)
+        {
+            var current = queue.Dequeue();
+            visitedCount++;
+
+            if (current is IHasErrorCode hasCode && hasCode.ErrorCode != EErrorCode.InternalExceptions)
+                return hasCode.ErrorCode;
+
+            if (current.Data.Contains("ErrorCode") &&
+                current.Data["ErrorCode"] is EErrorCode ec &&
+                ec != EErrorCode.InternalExceptions)
+                return ec;
+
+            if (current is AggregateException agg)
+            {
+                foreach (var inner in agg.InnerExceptions)
+                {
+                    if (inner != null && visited.Add(inner))
+                        queue.Enqueue(inner);
+                }
+            }
+
+            if (current.InnerException != null && visited.Add(current.InnerException))
+                queue.Enqueue(current.InnerException);
+        }
+
+        return null;
+    }
 }

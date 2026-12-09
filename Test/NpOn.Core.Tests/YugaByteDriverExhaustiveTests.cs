@@ -11,6 +11,7 @@ using Common.Infrastructures.NpOn.PostgresExtCm.Results;
 using Common.Infrastructures.NpOn.YugaByteExtCm.Connections;
 using Common.Infrastructures.NpOn.YugaByteExtCm.Results;
 using Common.Infrastructures.NpOn.YugaByteExtCm.Sql;
+using Npgsql;
 using NpgsqlTypes;
 using Xunit;
 using Xunit.Abstractions;
@@ -115,15 +116,25 @@ public class YugaByteDriverExhaustiveTests(ITestOutputHelper output)
         var builtRaw = YugaByteDriver.BuildConnectionString("10.0.0.1:5433; 10.0.0.2:5433, 10.0.0.3:5433");
         Assert.Contains("Host=10.0.0.1:5433,10.0.0.2:5433,10.0.0.3:5433;", builtRaw);
         Assert.Contains("Database=yugabyte;", builtRaw);
-        Assert.Contains("Load Balance=true;", builtRaw);
+        Assert.Contains("Load Balance Hosts=true;", builtRaw);
+        Assert.True(new NpgsqlConnectionStringBuilder(builtRaw).LoadBalanceHosts);
 
-        // Standard Npgsql connection string should append Load Balance=true once
+        // Standard Npgsql connection string should append Load Balance Hosts=true once
         var builtStd = YugaByteDriver.BuildConnectionString("Host=yb1,yb2;Port=5433;Database=app;Username=yb");
-        Assert.EndsWith(";Load Balance=true;", builtStd);
+        Assert.EndsWith(";Load Balance Hosts=true;", builtStd);
+        Assert.True(new NpgsqlConnectionStringBuilder(builtStd).LoadBalanceHosts);
 
-        // Already having Load Balance should not duplicate it
-        var builtExisting = YugaByteDriver.BuildConnectionString("Host=yb1;Load Balance=false;");
-        Assert.Equal("Host=yb1;Load Balance=false;", builtExisting);
+        string hardenedStd = YugaByteDriver.HardenConnectionString(builtStd);
+        Assert.True(new NpgsqlConnectionStringBuilder(hardenedStd).LoadBalanceHosts);
+
+        // Already having Load Balance Hosts (spaced or non-spaced) should not duplicate it and must preserve false
+        var builtExisting = YugaByteDriver.BuildConnectionString("Host=yb1;Load Balance Hosts=false;");
+        Assert.Equal("Host=yb1;Load Balance Hosts=false;", builtExisting);
+        Assert.False(new NpgsqlConnectionStringBuilder(builtExisting).LoadBalanceHosts);
+
+        var builtNoSpace = YugaByteDriver.BuildConnectionString("Host=yb1;LoadBalanceHosts=false;");
+        Assert.Equal("Host=yb1;LoadBalanceHosts=false;", builtNoSpace);
+        Assert.False(new NpgsqlConnectionStringBuilder(builtNoSpace).LoadBalanceHosts);
 
         // Command creation
         var cmd = YugaByteCommand.Create("SELECT * FROM users WHERE id = @id");

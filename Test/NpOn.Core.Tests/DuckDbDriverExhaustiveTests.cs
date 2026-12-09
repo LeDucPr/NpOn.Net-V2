@@ -113,6 +113,7 @@ public class DuckDbParquetRowRModel : NpOnBaseGrpcObject
 #endregion
 
 [Collection("DriverGcBenchmarks")]
+[Trait("Category", "IntegrationInProc")]
 public class DuckDbDriverExhaustiveTests(ITestOutputHelper output)
 {
     [Fact]

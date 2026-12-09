@@ -179,10 +179,18 @@ public class PostgresDriver : NpOnDbDriver
         return BinaryCopyAsync(tableName, columns, (IReadOnlyList<object?[]>)rows, CancellationToken.None);
     }
 
+    public Task<INpOnWrapperResult> BinaryCopyAsync(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default)
+        => BinaryCopyAsync(tableName, columns, rows, columnTypes: null, cancellationToken);
+
     public async Task<INpOnWrapperResult> BinaryCopyAsync(
         string tableName,
         IReadOnlyList<string> columns,
         IReadOnlyList<object?[]> rows,
+        IReadOnlyList<NpgsqlDbType>? columnTypes,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(tableName) || columns.Count == 0 || rows.Count == 0)
@@ -205,12 +213,17 @@ public class PostgresDriver : NpOnDbDriver
             {
                 await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
                 var rowData = rows[r];
-                for (int c = 0; c < rowData.Length; c++)
+                int colCount = Math.Min(columns.Count, rowData.Length);
+                for (int c = 0; c < colCount; c++)
                 {
                     var val = rowData[c];
                     if (val == null || val is DBNull)
                     {
                         await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    else if (columnTypes != null && c < columnTypes.Count && columnTypes[c] != NpgsqlDbType.Unknown)
+                    {
+                        await writer.WriteAsync(val, columnTypes[c], cancellationToken).ConfigureAwait(false);
                     }
                     else
                     {
@@ -293,7 +306,8 @@ public class PostgresDriver : NpOnDbDriver
                 {
                     await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
                     var rowData = dedupedRows[r];
-                    for (int c = 0; c < rowData.Length; c++)
+                    int colCount = Math.Min(columns.Count, rowData.Length);
+                    for (int c = 0; c < colCount; c++)
                     {
                         var val = rowData[c];
                         if (val == null || val is DBNull)
@@ -393,14 +407,53 @@ public class PostgresDriver : NpOnDbDriver
         return string.Join("\u001F", pkIndices.Select(i => row[i]?.ToString() ?? "<NULL>"));
     }
 
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                throw new InvalidOperationException("Postgres connection is not valid or closed.");
+        }
+
+        await using var tx = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await action(Connection, tx, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
     public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
     {
         if (!IsValidSession || Connection == null)
         {
-            await ConnectAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await ConnectAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return CreateFailResult(ex);
+            }
+
             if (!IsValidSession || Connection == null)
             {
-                throw new InvalidOperationException("Postgres connection is not valid or closed.");
+                return CreateFailResult(EDbError.Connection);
             }
         }
 
@@ -554,7 +607,7 @@ public class PostgresDriver : NpOnDbDriver
         }
     }
 
-    protected INpOnWrapperResult CreateFailResult(EDbError error)
+    protected virtual INpOnWrapperResult CreateFailResult(EDbError error)
     {
         if (ResultSetPool != null)
         {
@@ -568,7 +621,7 @@ public class PostgresDriver : NpOnDbDriver
         return new PostgresResultSetWrapper().SetFail(error);
     }
 
-    protected INpOnWrapperResult CreateFailResult(Exception ex)
+    protected virtual INpOnWrapperResult CreateFailResult(Exception ex)
     {
         if (ResultSetPool != null)
         {
@@ -716,7 +769,10 @@ public class PostgresDriver : NpOnDbDriver
         var targetType = typeof(T);
         var fieldCount = reader.FieldCount;
         var keyParts = new string[fieldCount];
-        for (int i = 0; i < fieldCount; i++) keyParts[i] = reader.GetName(i);
+        for (int i = 0; i < fieldCount; i++)
+        {
+            keyParts[i] = $"{reader.GetName(i)}:{reader.GetFieldType(i).FullName}:{reader.GetDataTypeName(i)}";
+        }
         var schemaKey = $"{targetType.FullName}#Stream#{fieldCount}:" + string.Join(";", keyParts);
 
         return (Func<NpgsqlDataReader, List<T>>)StreamReaderCache.GetOrAdd(schemaKey, _ => CreateStreamReader<T>(reader));

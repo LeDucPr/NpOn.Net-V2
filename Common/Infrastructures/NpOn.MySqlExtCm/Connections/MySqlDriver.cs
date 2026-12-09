@@ -276,10 +276,17 @@ public class MySqlDriver : NpOnDbDriver
         {
             throw; // System.Data.Common.DbException
         }
-        catch (Exception)
+        catch (ObjectDisposedException)
         {
-            throw new ObjectDisposedException(""); 
-            // return CreateFailResult(ex);
+            throw;
+        }
+        catch (InvalidOperationException) when (!IsValidSession)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
         }
         finally
         {
@@ -404,17 +411,18 @@ public class MySqlDriver : NpOnDbDriver
         try
         {
             string backtickCols = string.Join(", ", columns.Select(c => $"`{c}`"));
+            string aliasedCols = string.Join(", ", columns.Select(c => $"__new.`{c}`"));
             var pkSet = new HashSet<string>(primaryKeyColumns, StringComparer.OrdinalIgnoreCase);
             var updateCols = columns.Where(c => !pkSet.Contains(c)).ToList();
 
-            await using var tx = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-
+            // Create temporary staging table BEFORE BeginTransactionAsync to avoid implicit DDL commit inside InnoDB tx.
             await using (var createCmd = Connection.CreateCommand())
             {
-                createCmd.Transaction = tx;
                 createCmd.CommandText = $"CREATE TEMPORARY TABLE {stagingTable} LIKE {tableName};";
                 await createCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            await using var tx = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
             var bulkCopy = new MySqlBulkCopy(Connection, tx)
             {
@@ -433,7 +441,7 @@ public class MySqlDriver : NpOnDbDriver
             }
 
             string duplicateClause = updateCols.Count > 0
-                ? "ON DUPLICATE KEY UPDATE " + string.Join(", ", updateCols.Select(c => $"`{c}` = VALUES(`{c}`)"))
+                ? "ON DUPLICATE KEY UPDATE " + string.Join(", ", updateCols.Select(c => $"`{c}` = __new.`{c}`"))
                 : $"ON DUPLICATE KEY UPDATE `{columns[0]}` = `{columns[0]}`";
 
             await using (var mergeCmd = Connection.CreateCommand())
@@ -441,18 +449,18 @@ public class MySqlDriver : NpOnDbDriver
                 mergeCmd.Transaction = tx;
                 mergeCmd.CommandTimeout = 120;
                 mergeCmd.CommandText =
-                    $"INSERT INTO {tableName} ({backtickCols}) SELECT {backtickCols} FROM {stagingTable} {duplicateClause};";
+                    $"INSERT INTO {tableName} ({backtickCols}) SELECT {aliasedCols} FROM {stagingTable} AS __new {duplicateClause};";
                 await mergeCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            // Drop temporary table outside transaction to avoid implicit DDL commit
             await using (var dropCmd = Connection.CreateCommand())
             {
-                dropCmd.Transaction = tx;
                 dropCmd.CommandText = $"DROP TEMPORARY TABLE IF EXISTS {stagingTable};";
                 await dropCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
-
-            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
 
             if (ResultSetPool != null)
             {
@@ -487,6 +495,63 @@ public class MySqlDriver : NpOnDbDriver
         finally
         {
             ResetSessionTimeout();
+        }
+    }
+
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<MySqlConnection, MySqlTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                throw new InvalidOperationException("MySQL connection is not valid or closed.");
+        }
+
+        await using var tx = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await action(Connection, tx, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    public async Task ReleaseAdvisoryLocksAsync(
+        IEnumerable<string> lockKeys,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsValidSession || Connection == null)
+            return;
+
+        foreach (string key in lockKeys)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+                continue;
+
+            try
+            {
+                await using var relCmd = Connection.CreateCommand();
+                relCmd.CommandText = "SELECT RELEASE_LOCK(@__rel);";
+                relCmd.Parameters.AddWithValue("@__rel", key);
+                await relCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort advisory lock release on the owning connection/session
+            }
         }
     }
 

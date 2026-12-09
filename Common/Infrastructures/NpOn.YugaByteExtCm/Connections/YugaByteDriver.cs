@@ -23,6 +23,7 @@ public class YugaByteDriver : PostgresDriver
 
     private static string? _cachedVersion;
     private static string? _cachedName;
+    private readonly IObjectPool<YugaByteResultSetWrapper>? _ybResultSetPool;
 
     public sealed override string Name { get; set; } = "NpOn-V2.YugaByteDriver";
     public sealed override string Version { get; set; } = "1.0";
@@ -31,6 +32,7 @@ public class YugaByteDriver : PostgresDriver
     public YugaByteDriver(INpOnConnectOption option, IObjectPoolStore? objectPoolStore = null) 
         : base(option, objectPoolStore)
     {
+        _ybResultSetPool = objectPoolStore?.GetPool(() => new YugaByteResultSetWrapper());
     }
 
     public new static string HardenConnectionString(string rawConnectionString)
@@ -93,6 +95,9 @@ public class YugaByteDriver : PostgresDriver
 
     public static string BuildConnectionString(string connectionString)
     {
+        if (string.IsNullOrWhiteSpace(connectionString))
+            return connectionString;
+
         string finalConnString = connectionString;
 
         // Check if it's potentially a list of hosts without standard Npgsql prefix
@@ -106,10 +111,10 @@ public class YugaByteDriver : PostgresDriver
             finalConnString = $"Host={hostList};Database=yugabyte;";
         }
 
-        // Add Yugabyte specific parameters for smart load balancing if not present
-        if (!finalConnString.Contains("Load Balance=", StringComparison.OrdinalIgnoreCase))
+        // Add Yugabyte/Npgsql smart load balancing parameter if not present
+        if (!ExtractNormalizedKeys(finalConnString).Contains("LoadBalanceHosts"))
         {
-            finalConnString = finalConnString.TrimEnd(';') + ";Load Balance=true;";
+            finalConnString = finalConnString.TrimEnd(';') + ";Load Balance Hosts=true;";
         }
 
         return finalConnString;
@@ -187,28 +192,28 @@ public class YugaByteDriver : PostgresDriver
     }
 
     // Override fail result creators to use YugaByte specific wrappers
-    protected new INpOnWrapperResult CreateFailResult(EDbError error)
+    protected override INpOnWrapperResult CreateFailResult(EDbError error)
     {
-        if (ResultSetPool != null)
+        if (_ybResultSetPool != null)
         {
-            var wrapper = ResultSetPool.Get();
+            var wrapper = _ybResultSetPool.Get();
             wrapper.Reset();
             wrapper.SetFail(error);
-            wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+            wrapper.ReturnToPool = w => _ybResultSetPool.Return((YugaByteResultSetWrapper)w);
             return wrapper;
         }
 
         return new YugaByteResultSetWrapper().SetFail(error);
     }
 
-    protected new INpOnWrapperResult CreateFailResult(Exception ex)
+    protected override INpOnWrapperResult CreateFailResult(Exception ex)
     {
-        if (ResultSetPool != null)
+        if (_ybResultSetPool != null)
         {
-            var wrapper = ResultSetPool.Get();
+            var wrapper = _ybResultSetPool.Get();
             wrapper.Reset();
             wrapper.SetFail(ex);
-            wrapper.ReturnToPool = w => ResultSetPool.Return(w);
+            wrapper.ReturnToPool = w => _ybResultSetPool.Return((YugaByteResultSetWrapper)w);
             return wrapper;
         }
 

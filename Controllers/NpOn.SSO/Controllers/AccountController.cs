@@ -1,5 +1,7 @@
+using System.IdentityModel.Tokens.Jwt;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Attributes;
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Services;
+using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.CommonMode;
 using Controllers.NpOn.SSO.Mappings.Account;
@@ -7,9 +9,11 @@ using Controllers.NpOn.SSO.Requests;
 using Controllers.NpOn.SSO.OutputModels;
 using Controllers.NpOn.SSO.Validators;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
+using MicroServices.Account.Definitions.NpOn.ShareAccountConstant;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Net.Http.Headers;
 using Controllers.NpOn.SSO.InterfaceGrpcControllers;
 using NpOn.Protos.Account.V1;
 
@@ -190,11 +194,40 @@ public class AccountController(
     }
 
 
+    [AllowAnonymous]
     [HttpPost]
     public async Task<CommonApiResponse<object>> RefreshToken([FromBody] AccountRefreshTokenRequest request)
     {
         return await ProcessRequest<object>(async (response) =>
         {
+            string? authorizationHeader = HttpContext?.Request.Headers[HeaderNames.Authorization];
+            if (string.IsNullOrEmpty(authorizationHeader) || !authorizationHeader.StartsWith("Bearer ", StringComparison.Ordinal))
+            {
+                if (HttpContext != null)
+                    HttpContext.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                response.SetFail(EErrorCode.Unauthorized);
+                return;
+            }
+
+            string token = authorizationHeader["Bearer ".Length..].Trim();
+            if (!_contextService.TryValidateTokenIgnoringLifetime(token, out var claimsPrincipal) || claimsPrincipal == null)
+            {
+                if (HttpContext != null)
+                    HttpContext.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                response.SetFail(EErrorCode.Unauthorized);
+                return;
+            }
+
+            string? sessionId = claimsPrincipal.FindFirst(ContextServiceCode.SessionCode)?.Value;
+            string? uid = claimsPrincipal.FindFirst(JwtRegisteredClaimNames.Sid)?.Value;
+            if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(uid))
+            {
+                if (HttpContext != null)
+                    HttpContext.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                response.SetFail(EErrorCode.Unauthorized);
+                return;
+            }
+
             var validator = AccountRefreshTokenValidator.ValidateRequest(request);
             if (!validator.IsValid)
             {
@@ -206,12 +239,11 @@ public class AccountController(
             {
                 RefreshToken = request.RefreshToken,
                 AuthType = (int)request.AuthType,
-                SessionId = _contextService.GetSessionKey().AsDefaultString(),
+                SessionId = sessionId,
+                ProcessUid = uid,
             };
             if (request.DeviceInfo != null) protoQuery.DeviceInfo = request.DeviceInfo;
             if (request.LoginType.HasValue) protoQuery.LoginType = (int)request.LoginType.Value;
-            var uid = _contextService.GetAccountIdAsString();
-            if (uid != null) protoQuery.ProcessUid = uid;
 
             var accountLoginResponse = await authenticationProtoClient.RefreshTokenAsync(protoQuery);
             if (!accountLoginResponse.Status)

@@ -1,4 +1,5 @@
 ﻿using Common.Applications.NpOn.CommonApplication.Services;
+using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
@@ -28,7 +29,7 @@ public class AccountGroupService(
             {
                 AccountGroupRModel? existedGroup =
                     (await accountGroupStorageAdapter.AccountGroupGetByGroupIds(
-                        [command.GroupId.AsDefaultString()], 1, 0))?.First();
+                        [command.GroupId.AsDefaultString()], 1, 0))?.FirstOrDefault();
                 if (existedGroup == null)
                 {
                     response.SetFail("AccountGroup Invalid");
@@ -49,7 +50,7 @@ public class AccountGroupService(
             }
 
             List<AccountGroup> accountGroups = command.FromCommand();
-            if (!(await baseRepository.Merge(accountGroups, true))?.Status ?? false)
+            if (!((await baseRepository.Merge(accountGroups, true))?.Status ?? false))
             {
                 string err = "AccountGroup Add fail";
                 if (command.GroupId != null)
@@ -62,17 +63,20 @@ public class AccountGroupService(
         });
     }
 
+    private const int GroupCopyBatchSize = 300;
+    private const int FirstPageIndex = 0;
+
     public async Task<CommonResponse> GroupCopy(AccountGroupCopyCommand command)
     {
         return await CommonProcess(async (response) =>
         {
-            int batchSize = 300;
-            for (int pageIndex = 0;; pageIndex++)
+            List<AccountGroupRModel> allExistedAccountGroups = [];
+            for (int pageIndex = FirstPageIndex;; pageIndex++)
             {
                 List<AccountGroupRModel>? existedAccountGroups =
-                    (await accountGroupStorageAdapter.AccountGroupGetByGroupIds(
-                        [command.GroupIdNeedCopy.AsDefaultString()], batchSize, pageIndex));
-                if (pageIndex == 0 && existedAccountGroups is not { Count: > 0 })
+                    await accountGroupStorageAdapter.AccountGroupGetByGroupIds(
+                        [command.GroupIdNeedCopy.AsDefaultString()], GroupCopyBatchSize, pageIndex);
+                if (pageIndex == FirstPageIndex && existedAccountGroups is not { Count: > 0 })
                 {
                     response.SetFail("AccountGroup Invalid");
                     return;
@@ -81,20 +85,35 @@ public class AccountGroupService(
                 if (existedAccountGroups is not { Count: > 0 })
                     break;
 
-                List<AccountGroup>? accountGroups = command.FromCommand(
-                    existedAccountGroups.Select(x => x.Member.AsDefaultGuid()).ToArray());
+                allExistedAccountGroups.AddRange(existedAccountGroups);
 
-                if (accountGroups == null)
+                if (existedAccountGroups.Count < GroupCopyBatchSize)
+                    break;
+            }
+
+            if (command.RequesterLeader.HasValue && !command.IsAdmin)
+            {
+                if (command.RequesterLeader.Value == Guid.Empty ||
+                    !allExistedAccountGroups.All(g => g.Leader == command.RequesterLeader.Value))
                 {
-                    response.SetFail("AccountGroup Copy Invalid");
+                    response.SetFail(EErrorCode.PermissionDeny);
                     return;
                 }
+            }
 
-                if (!(await baseRepository.Merge(accountGroups, true))?.Status ?? false)
-                {
-                    response.SetFail("AccountGroup Copy fail");
-                    return;
-                }
+            List<AccountGroup>? accountGroups = command.FromCommand(
+                allExistedAccountGroups.Select(x => x.Member.AsDefaultGuid()).ToArray());
+
+            if (accountGroups is not { Count: > 0 })
+            {
+                response.SetFail("AccountGroup Copy Invalid");
+                return;
+            }
+
+            if (!((await baseRepository.Merge(accountGroups, true))?.Status ?? false))
+            {
+                response.SetFail("AccountGroup Copy fail");
+                return;
             }
 
             response.SetSuccess();
@@ -117,7 +136,7 @@ public class AccountGroupService(
             // member = null => delete all
             List<AccountGroup> accountGroups = command.FromCommand();
             // if (!(await baseRepository.Delete(accountGroups, command.Members is { Length : > 0 }))?.Status ?? false)
-            if (!(await baseRepository.Delete(accountGroups))?.Status ?? false)
+            if (!((await baseRepository.Delete(accountGroups))?.Status ?? false))
             {
                 string err = "AccountGroup Delete fail";
                 if (command.Members is { Length : > 0 })

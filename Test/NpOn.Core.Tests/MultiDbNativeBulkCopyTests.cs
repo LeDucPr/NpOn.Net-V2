@@ -1,6 +1,8 @@
 using System.Data;
 using System.Diagnostics;
 using Common.Extensions.NpOn.BaseDbFactory.Bulk;
+using Common.Extensions.NpOn.BaseDbFactory.Generics;
+using Common.Extensions.NpOn.BaseDbFactory.Saga;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
 using Common.Extensions.NpOn.CommonDb.Bulk;
@@ -12,6 +14,8 @@ using Common.Extensions.NpOn.HandleFlow.Attributes;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
 using Common.Infrastructures.DbFactories.NpOn.CassandraFactory;
 using Common.Infrastructures.DbFactories.NpOn.ClickHouseFactory;
+using Common.Infrastructures.DbFactories.NpOn.DuckDbFactory;
+using Common.Infrastructures.DbFactories.NpOn.MongoDbFactory;
 using Common.Infrastructures.DbFactories.NpOn.MssqlFactory;
 using Common.Infrastructures.DbFactories.NpOn.MySqlFactory;
 using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
@@ -22,6 +26,7 @@ using Common.Infrastructures.NpOn.MssqlExtCm.Connections;
 using Common.Infrastructures.NpOn.MySqlExtCm.Connections;
 using Common.Infrastructures.NpOn.PostgresExtCm.Connections;
 using Common.Infrastructures.NpOn.YugaByteExtCm.Connections;
+using NpOn.Core.Tests.Infrastructure;
 using Xunit.Abstractions;
 
 namespace NpOn.Core.Tests;
@@ -92,6 +97,7 @@ public record ClickHouseBulkMergeDomain : BaseDomain
     protected override void FieldMapper() { }
 }
 
+[Collection("DriverGcBenchmarks")]
 public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
 {
     #region 1. Shared Dynamic IL Emit Extractor & ObjectArrayDataReader Unit Tests
@@ -257,6 +263,7 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
     #region 2. DuckDB Native Appender BulkInsert & BulkMerge (Always Runs In-Memory!)
 
     [Fact]
+    [Trait("Category", "IntegrationInProc")]
     public async Task DuckDb_NativeAppender_BulkInsert_And_BulkMerge_10000Rows_ShouldSucceed()
     {
         var pool = new ObjectPoolStore();
@@ -338,17 +345,17 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
     #region 3. PostgreSQL Native Binary COPY & Atomic Binary MERGE (Live Local DB)
 
     [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
+    [Trait("Category", "IntegrationPostgres")]
     public async Task Postgres_NativeBinaryCopy_And_AtomicBinaryMerge_IncludingDuplicatePkDedup_ShouldSucceed()
     {
-        const string connStr = "Host=localhost;Port=5432;Username=postgres;Password=password;Database=postgres;Timeout=3;";
+        await LiveTestEndpoints.EnsurePostgresV001SchemaAsync();
+        string connStr = LiveTestEndpoints.PostgresVerifyConnStr;
         var wrapper = new PostgresFactoryWrapper(connStr, new ObjectPoolStore(), connectionNumber: 4, isUseCaching: false);
 
         var ping = await wrapper.ExecuteAsync("SELECT 1", []);
-        if (ping?.Status != true)
-        {
-            output.WriteLine("SKIPPED Postgres live bulk test: localhost:5432 not reachable.");
-            return;
-        }
+        Assert.True(ping?.Status == true, $"Postgres live bulk test unreachable: {ping?.ErrorMessage}");
 
         try
         {
@@ -486,17 +493,16 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
     #region 4. MySQL Native MySqlBulkCopy & Atomic BulkMerge (Live Local DB)
 
     [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
+    [Trait("Category", "IntegrationMySql")]
     public async Task MySql_NativeBulkCopy_And_AtomicBulkMerge_ShouldSucceed()
     {
-        const string connStr = "Server=localhost;Port=3306;Database=np_on_db;Uid=root;Pwd=root;AllowLoadLocalInfile=true;ConnectionTimeout=3;";
+        string connStr = LiveTestEndpoints.MySqlConnStr;
         var wrapper = new MySqlFactoryWrapper(connStr, new ObjectPoolStore(), connectionNumber: 4, isUseCaching: false);
 
         var ping = await wrapper.ExecuteAsync("SELECT 1", []);
-        if (ping?.Status != true)
-        {
-            output.WriteLine("SKIPPED MySQL live bulk test: localhost:3306 not reachable.");
-            return;
-        }
+        Assert.True(ping?.Status == true, $"MySQL live bulk test unreachable: {ping?.ErrorMessage}");
 
         try
         {
@@ -599,26 +605,16 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
     #region 5. ClickHouse Native RowBinary ClickHouseBulkCopy & ReplacingMergeTree Merge (Live Local DB)
 
     [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
+    [Trait("Category", "IntegrationClickHouse")]
     public async Task ClickHouse_NativeRowBinaryBulkCopy_And_BulkMerge_ShouldSucceed()
     {
-        const string connStr = "Host=localhost;Port=8123;User=default;Password=password;Database=np_on_db;";
+        string connStr = LiveTestEndpoints.ClickHouseConnStr;
         var wrapper = new ClickHouseFactoryWrapper(connStr, new ObjectPoolStore(), connectionNumber: 4, isUseCaching: false);
 
-        INpOnWrapperResult? ping = null;
-        try
-        {
-            ping = await wrapper.ExecuteAsync("SELECT 1", []);
-        }
-        catch
-        {
-            // Ignore unreachable local ClickHouse
-        }
-
-        if (ping?.Status != true)
-        {
-            output.WriteLine("SKIPPED ClickHouse live bulk test: localhost:8123 not reachable.");
-            return;
-        }
+        var ping = await wrapper.ExecuteAsync("SELECT 1", []);
+        Assert.True(ping?.Status == true, $"ClickHouse live bulk test unreachable: {ping?.ErrorMessage}");
 
         try
         {
@@ -635,6 +631,7 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
                 ORDER BY id;
                 """, []);
             Assert.True(ddl?.Status == true);
+            await wrapper.ExecuteAsync("SYSTEM STOP MERGES np_on_db.npon_ch_bulk_merge_test;", []);
 
             var ids = new Guid[1_500];
             for (int i = 0; i < ids.Length; i++) ids[i] = IndexerMode.CreateGuid();
@@ -691,6 +688,11 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
             swMerge.Stop();
             Assert.True(mergeRes?.Status == true, "ClickHouse BulkMerge<T> failed");
 
+            var rawCheck = await wrapper.ExecuteAsync("SELECT count() AS raw_cnt FROM npon_ch_bulk_merge_test;", []);
+            Assert.True(rawCheck?.Status == true);
+            long rawCnt = Convert.ToInt64(((INpOnTableWrapper)rawCheck!).RowWrappers[0]!.GetRowWrapper()["raw_cnt"].ValueAsObject);
+            Assert.True(rawCnt >= 2_000, $"Expected unmerged ClickHouse parts >= 2,000 while merges stopped, got {rawCnt}");
+
             var check = await wrapper.ExecuteAsync("""
                 SELECT
                     count() AS total_cnt,
@@ -705,7 +707,7 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
             long updated = Convert.ToInt64(row["updated_cnt"].ValueAsObject);
             long inserted = Convert.ToInt64(row["new_cnt"].ValueAsObject);
 
-            output.WriteLine($"ClickHouse RowBinary BulkCopy: BulkCopy 1k={swCopy.ElapsedMilliseconds}ms, Merge 1k={swMerge.ElapsedMilliseconds}ms | total(FINAL)={total}, updated={updated}, new={inserted}");
+            output.WriteLine($"ClickHouse RowBinary BulkCopy: BulkCopy 1k={swCopy.ElapsedMilliseconds}ms, Merge 1k={swMerge.ElapsedMilliseconds}ms | raw={rawCnt}, total(FINAL)={total}, updated={updated}, new={inserted}");
 
             Assert.Equal(1_500, total);
             Assert.Equal(500, updated);
@@ -713,6 +715,7 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
         }
         finally
         {
+            await wrapper.ExecuteAsync("SYSTEM START MERGES np_on_db.npon_ch_bulk_merge_test;", []);
             await wrapper.ExecuteAsync("DROP TABLE IF EXISTS npon_ch_bulk_merge_test;", []);
         }
     }
@@ -752,7 +755,7 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
         Assert.False((await duckDriver.BulkInsertAsync("t", Array.Empty<object?[]>())).Status);
         Assert.False((await duckDriver.BulkMergeAsync("t", Array.Empty<object?[]>())).Status);
 
-        // Verify all 6 Factory Wrapper interfaces expose unified BulkCopy<T>, BulkCopy(INpOnTableWrapper), and BulkMerge<T>
+        // Verify all 8 Factory Wrapper interfaces inherit IBulkCapableFactoryWrapper and expose BulkCopy<T>, BulkCopy(INpOnTableWrapper), and BulkMerge<T>
         Type[] factoryInterfaces =
         [
             typeof(IClickHouseFactoryWrapper),
@@ -760,15 +763,89 @@ public class MultiDbNativeBulkCopyTests(ITestOutputHelper output)
             typeof(IYugaByteFactoryWrapper),
             typeof(IMssqlFactoryWrapper),
             typeof(IMySqlFactoryWrapper),
-            typeof(ICassandraFactoryWrapper)
+            typeof(ICassandraFactoryWrapper),
+            typeof(IDuckDbFactoryWrapper),
+            typeof(IMongoDbFactoryWrapper)
         ];
 
         foreach (var iface in factoryInterfaces)
         {
-            Assert.Contains(iface.GetMethods(), m => m.Name == "BulkCopy" && m.IsGenericMethod);
-            Assert.Contains(iface.GetMethods(), m => m.Name == "BulkCopy" && !m.IsGenericMethod);
-            Assert.Contains(iface.GetMethods(), m => m.Name == "BulkMerge" && m.IsGenericMethod);
+            Assert.True(typeof(IBulkCapableFactoryWrapper).IsAssignableFrom(iface), $"{iface.Name} must inherit IBulkCapableFactoryWrapper.");
+            var allMethods = iface.GetMethods().Concat(iface.GetInterfaces().SelectMany(i => i.GetMethods())).ToArray();
+            Assert.Contains(allMethods, m => m.Name == "BulkCopy" && m.IsGenericMethod);
+            Assert.Contains(allMethods, m => m.Name == "BulkCopy" && !m.IsGenericMethod);
+            Assert.Contains(allMethods, m => m.Name == "BulkMerge" && m.IsGenericMethod);
         }
+
+        // Verify all 8 concrete FactoryWrapper implementations implement ISagaMergeCapableWrapper (IBulkCapableFactoryWrapper + ISagaDbAdapter)
+        Type[] factoryClasses =
+        [
+            typeof(ClickHouseFactoryWrapper),
+            typeof(PostgresFactoryWrapper),
+            typeof(YugaByteFactoryWrapper),
+            typeof(MssqlFactoryWrapper),
+            typeof(MySqlFactoryWrapper),
+            typeof(CassandraFactoryWrapper),
+            typeof(DuckDbFactoryWrapper),
+            typeof(MongoDbFactoryWrapper)
+        ];
+
+        foreach (var cls in factoryClasses)
+        {
+            Assert.True(typeof(ISagaMergeCapableWrapper).IsAssignableFrom(cls), $"{cls.Name} must implement ISagaMergeCapableWrapper.");
+        }
+    }
+
+    [Fact]
+    public void ILEmit_BulkDomainRowExtractor_ExtractPooled_And_Pruned_ShouldAchieveZeroGcGen2()
+    {
+        var now = DateTime.UtcNow;
+        var batch = new List<BulkTestDomain>(10_000);
+        for (int i = 0; i < 10_000; i++)
+        {
+            batch.Add(new BulkTestDomain
+            {
+                Id = IndexerMode.CreateGuid(),
+                Code = null, // all-null/default column so pruneAllDefaultColumns prunes "code"
+                Severity = (EBulkTestSeverity)((i % 3) + 1),
+                Category = i % 2 == 0 ? EBulkTestCategory.Read : EBulkTestCategory.Write,
+                OptionalSeverity = i % 2 == 0 ? EBulkTestSeverity.Warning : null,
+                Score = i * 0.25,
+                IsActive = (i & 1) == 0,
+                CreatedAt = now
+            });
+        }
+
+        // Warmup
+        using (var warm = BulkDomainRowExtractor.ExtractWithKeysPooled(
+                   batch, isUseDefaultWhenNull: false, coalesceNullStringsToEmpty: false, pruneAllDefaultColumns: true))
+        {
+            Assert.DoesNotContain("code", warm.ColumnNames);
+            Assert.Equal(7, warm.ColumnNames.Length);
+            Assert.Equal(["id"], warm.PrimaryKeyColumns);
+            Assert.Equal(10_000, warm.RowCount);
+            Assert.IsType<byte>(warm.Rows[0][1]); // severity
+        }
+
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        int gen2Before = GC.CollectionCount(2);
+
+        var sw = Stopwatch.StartNew();
+        using (var pooled = BulkDomainRowExtractor.ExtractPooled(
+                   batch, isUseDefaultWhenNull: true, coalesceNullStringsToEmpty: true, pruneAllDefaultColumns: false))
+        {
+            Assert.Equal(8, pooled.ColumnNames.Length);
+            Assert.Equal(10_000, pooled.RowCount);
+            Assert.Equal(string.Empty, pooled.Rows[0][1]);
+        }
+        sw.Stop();
+
+        int gen2Delta = GC.CollectionCount(2) - gen2Before;
+        double opsPerSec = 10_000 / Math.Max(0.0001, sw.Elapsed.TotalSeconds);
+        output.WriteLine($"Pooled BulkDomainRowExtractor: 10,000 rows in {sw.Elapsed.TotalMilliseconds:F2} ms ({opsPerSec:N0} rows/s), Gen2 delta={gen2Delta}");
+
+        Assert.Equal(0, gen2Delta);
+        Assert.True(opsPerSec > 50_000, $"Expected > 50,000 rows/s, actual {opsPerSec:N0}");
     }
 
     #endregion

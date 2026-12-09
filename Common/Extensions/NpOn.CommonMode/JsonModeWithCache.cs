@@ -96,18 +96,111 @@ public static class JsonModeWithCache
         }
     }
 
+    private static PropertyInfo[] GetSerializableProperties(
+        Type type,
+        bool requirePublicGetter,
+        bool requirePublicSetter)
+    {
+        var result = new List<PropertyInfo>();
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+
+        for (Type? current = type; current != null && current != typeof(object); current = current.BaseType)
+        {
+            var declared = current.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            for (int i = 0; i < declared.Length; i++)
+            {
+                var prop = declared[i];
+                if (prop.GetIndexParameters().Length > 0)
+                    continue;
+
+                // Deduplicate derived-to-base BEFORE [JsonIgnore] filtering so derived overrides/ignores hide base members.
+                if (!seenNames.Add(prop.Name))
+                    continue;
+
+                if (HasJsonIgnoreAttribute(prop))
+                    continue;
+
+                if (requirePublicGetter && (!prop.CanRead || prop.GetGetMethod(nonPublic: false) == null))
+                    continue;
+
+                if (requirePublicSetter && (!prop.CanWrite || prop.GetSetMethod(nonPublic: false) == null))
+                    continue;
+
+                result.Add(prop);
+            }
+        }
+
+        return result.ToArray();
+    }
+
+    private static bool HasJsonIgnoreAttribute(PropertyInfo prop)
+    {
+        if (HasDirectJsonIgnoreAttribute(prop))
+            return true;
+
+        // PropertyInfo.GetCustomAttributes(inherit: true) does not walk overridden base properties in .NET reflection.
+        // Only follow virtual overrides (ReuseSlot, i.e., NewSlot == 0); 'new' shadowed properties must NOT inherit base [JsonIgnore].
+        var getAccessor = prop.GetGetMethod(nonPublic: true);
+        var setAccessor = prop.GetSetMethod(nonPublic: true);
+
+        var getBaseDef = getAccessor is { IsVirtual: true } && (getAccessor.Attributes & MethodAttributes.NewSlot) == 0
+            ? getAccessor.GetBaseDefinition()
+            : null;
+        var setBaseDef = setAccessor is { IsVirtual: true } && (setAccessor.Attributes & MethodAttributes.NewSlot) == 0
+            ? setAccessor.GetBaseDefinition()
+            : null;
+
+        if (getBaseDef == null && setBaseDef == null)
+            return false;
+
+        for (Type? current = prop.DeclaringType?.BaseType;
+             current != null && current != typeof(object);
+             current = current.BaseType)
+        {
+            var baseProps = current.GetProperties(
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            for (int i = 0; i < baseProps.Length; i++)
+            {
+                var baseProp = baseProps[i];
+                if (baseProp.GetIndexParameters().Length > 0)
+                    continue;
+
+                bool matchesOverride =
+                    (getBaseDef != null && baseProp.GetGetMethod(nonPublic: true)?.GetBaseDefinition() == getBaseDef) ||
+                    (setBaseDef != null && baseProp.GetSetMethod(nonPublic: true)?.GetBaseDefinition() == setBaseDef);
+
+                if (matchesOverride && HasDirectJsonIgnoreAttribute(baseProp))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasDirectJsonIgnoreAttribute(PropertyInfo prop)
+    {
+        var attrs = prop.GetCustomAttributes(inherit: false);
+        for (int i = 0; i < attrs.Length; i++)
+        {
+            var attrType = attrs[i].GetType();
+            if (attrType == typeof(JsonIgnoreAttribute) ||
+                attrType == typeof(System.Text.Json.Serialization.JsonIgnoreAttribute) ||
+                string.Equals(attrType.Name, nameof(JsonIgnoreAttribute), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static Func<object, string> CreateSerializer(Type type, bool includeNulls)
     {
         var method = new DynamicMethod($"Serialize_{type.Name}_{(includeNulls ? "Null" : "NoNull")}", typeof(string),
             [typeof(object)], typeof(JsonModeWithCache).Module, true);
         var il = method.GetILGenerator();
 
-        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Where(p => p.CanRead)
-            .Where(p => !p.CustomAttributes.Any(attr =>
-                attr.AttributeType.Name == nameof( /*Newtonsoft.Json.*/JsonIgnoreAttribute) ||
-                attr.AttributeType.Name == nameof(System.Text.Json.Serialization.JsonIgnoreAttribute)))
-            .ToArray();
+        var properties = GetSerializableProperties(type, requirePublicGetter: true, requirePublicSetter: false);
         var sbConstructor = typeof(StringBuilder).GetConstructor(Type.EmptyTypes);
         var sbAppendString = typeof(StringBuilder).GetMethod(nameof(StringBuilder.Append), [typeof(string)]);
         var sbToString = typeof(StringBuilder).GetMethod(nameof(StringBuilder.ToString), Type.EmptyTypes);
@@ -122,7 +215,10 @@ public static class JsonModeWithCache
         il.Emit(OpCodes.Stloc, sbLocal);
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Castclass, type);
+        if (type.IsValueType)
+            il.Emit(OpCodes.Unbox_Any, type);
+        else
+            il.Emit(OpCodes.Castclass, type);
         il.Emit(OpCodes.Stloc, typedLocal);
 
         il.Emit(OpCodes.Ldc_I4_1);
@@ -136,13 +232,29 @@ public static class JsonModeWithCache
         for (int i = 0; i < properties.Length; i++)
         {
             var prop = properties[i];
-            var getMethod = prop.GetGetMethod();
+            var getMethod = prop.GetGetMethod(nonPublic: false);
             if (getMethod == null) continue;
 
             var skipPropertyLabel = il.DefineLabel();
 
-            il.Emit(OpCodes.Ldloc, typedLocal);
-            il.Emit(OpCodes.Callvirt, getMethod);
+            if (type.IsValueType)
+            {
+                il.Emit(OpCodes.Ldloca, typedLocal);
+                if (getMethod.DeclaringType != type)
+                {
+                    il.Emit(OpCodes.Constrained, type);
+                    il.Emit(OpCodes.Callvirt, getMethod);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Call, getMethod);
+                }
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldloc, typedLocal);
+                il.Emit(getMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getMethod);
+            }
 
             if (prop.PropertyType.IsValueType)
             {
@@ -212,19 +324,17 @@ public static class JsonModeWithCache
             typeof(JsonModeWithCache).Module, true);
         var il = method.GetILGenerator();
 
-        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Where(p => p.CanWrite)
-            .Where(p => !p.CustomAttributes.Any(attr =>
-                attr.AttributeType.Name == nameof( /*Newtonsoft.Json.*/JsonIgnoreAttribute) ||
-                attr.AttributeType.Name == nameof(System.Text.Json.Serialization.JsonIgnoreAttribute)))
-            .ToArray();
+        var properties = GetSerializableProperties(type, requirePublicGetter: false, requirePublicSetter: true);
 
         var jObjectParse = typeof(JObject).GetMethod(nameof(JObject.Parse), [typeof(string)]);
         var jTokenIndexer = typeof(JObject).GetProperty("Item", typeof(JToken), [typeof(string)])?.GetGetMethod();
+        var jTokenTypeGetter = typeof(JToken).GetProperty(nameof(JToken.Type))?.GetGetMethod();
         var toObjectMethod = typeof(JToken).GetMethod(nameof(JToken.ToObject), Type.EmptyTypes);
 
         var ctor = type.GetConstructor(Type.EmptyTypes);
-        if (ctor == null)
+        bool isZeroInitStruct = type.IsValueType && ctor == null &&
+                                type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Length == 0;
+        if (ctor == null && !isZeroInitStruct)
         {
             // Fallback for types without parameterless constructor
             var defaultDeserialize =
@@ -242,8 +352,16 @@ public static class JsonModeWithCache
         var jObjLocal = il.DeclareLocal(typeof(JObject));
         var jTokenLocal = il.DeclareLocal(typeof(JToken));
 
-        il.Emit(OpCodes.Newobj, ctor);
-        il.Emit(OpCodes.Stloc, instanceLocal);
+        if (ctor != null)
+        {
+            il.Emit(OpCodes.Newobj, ctor);
+            il.Emit(OpCodes.Stloc, instanceLocal);
+        }
+        else
+        {
+            il.Emit(OpCodes.Ldloca, instanceLocal);
+            il.Emit(OpCodes.Initobj, type);
+        }
 
         il.Emit(OpCodes.Ldarg_0);
         if (jObjectParse != null) il.Emit(OpCodes.Call, jObjectParse);
@@ -251,6 +369,9 @@ public static class JsonModeWithCache
 
         foreach (var prop in properties)
         {
+            var setMethod = prop.GetSetMethod(nonPublic: false);
+            if (setMethod == null) continue;
+
             var endOfPropLabel = il.DefineLabel();
 
             il.Emit(OpCodes.Ldloc, jObjLocal);
@@ -261,20 +382,49 @@ public static class JsonModeWithCache
             il.Emit(OpCodes.Ldloc, jTokenLocal);
             il.Emit(OpCodes.Brfalse, endOfPropLabel); // If JToken is null, skip assignment
 
-            il.Emit(OpCodes.Ldloc, instanceLocal);
+            if (jTokenTypeGetter != null &&
+                prop.PropertyType.IsValueType &&
+                Nullable.GetUnderlyingType(prop.PropertyType) == null)
+            {
+                il.Emit(OpCodes.Ldloc, jTokenLocal);
+                il.Emit(OpCodes.Callvirt, jTokenTypeGetter);
+                il.Emit(OpCodes.Ldc_I4, (int)JTokenType.Null);
+                il.Emit(OpCodes.Beq, endOfPropLabel);
+            }
+
+            if (type.IsValueType)
+                il.Emit(OpCodes.Ldloca, instanceLocal);
+            else
+                il.Emit(OpCodes.Ldloc, instanceLocal);
+
             il.Emit(OpCodes.Ldloc, jTokenLocal);
 
             var genericToObject = toObjectMethod?.MakeGenericMethod(prop.PropertyType);
             if (genericToObject != null) il.Emit(OpCodes.Callvirt, genericToObject);
 
-            var setMethod = prop.GetSetMethod();
-            if (setMethod != null) il.Emit(OpCodes.Callvirt, setMethod);
+            if (type.IsValueType)
+            {
+                if (setMethod.DeclaringType != type)
+                {
+                    il.Emit(OpCodes.Constrained, type);
+                    il.Emit(OpCodes.Callvirt, setMethod);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Call, setMethod);
+                }
+            }
+            else
+            {
+                il.Emit(setMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setMethod);
+            }
 
             il.MarkLabel(endOfPropLabel);
         }
 
         il.Emit(OpCodes.Ldloc, instanceLocal);
-        il.Emit(OpCodes.Box, type);
+        if (type.IsValueType)
+            il.Emit(OpCodes.Box, type);
         il.Emit(OpCodes.Ret);
 
         return (Func<string, object>)method.CreateDelegate(typeof(Func<string, object>));

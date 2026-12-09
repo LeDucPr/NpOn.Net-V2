@@ -1,5 +1,6 @@
 using Common.Extensions.NpOn.BaseDbFactory.Bulk;
 using Common.Extensions.NpOn.BaseDbFactory.Generics;
+using Common.Extensions.NpOn.BaseDbFactory.Saga;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
@@ -16,8 +17,19 @@ using NpgsqlTypes;
 
 namespace Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
 
-public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrapper, IActionGenerator
+public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrapper, IActionGenerator, ISagaMergeCapableWrapper
 {
+    public SagaEngineCapabilities SagaCapabilities { get; } = new()
+    {
+        Engine = EDb.Postgres,
+        SupportsAcidOcc = true,
+        SupportsReturningDelta = true,
+        SupportsMultiDocAcidTransactions = true,
+        SupportsAdvisoryLocks = true,
+        SupportsTransactionalOutbox = true,
+        MergeSemantics = ESagaMergeSemantics.AtomicUpsertReturning,
+        DiagnosticReason = "PostgreSQL supports full ACID transactions, 64-bit pg_advisory_xact_lock, and ON CONFLICT ... RETURNING (xmax = 0)."
+    };
     public PostgresFactoryWrapper(
         string openConnectString, IObjectPoolStore? poolStore = null, int connectionNumber = 1, bool isUseCaching = true)
     {
@@ -231,6 +243,45 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
         });
     }
 
+    public async Task<INpOnWrapperResult?> BinaryCopy(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        IReadOnlyList<NpgsqlDbType>? columnTypes = null,
+        CancellationToken cancellationToken = default)
+    {
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is PostgresDriver pgDriver)
+            {
+                return await pgDriver.BinaryCopyAsync(tableName, columns, rows, columnTypes, cancellationToken).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException("Connection is not a valid Postgres connection.");
+        }, isReadOnlyOrIdempotent: false).ConfigureAwait(false);
+    }
+
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        var box = await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is PostgresDriver pgDriver)
+            {
+                var res = await pgDriver.ExecuteInTransactionAsync(action, cancellationToken).ConfigureAwait(false);
+                return new ResultBox<TResult>(res);
+            }
+            throw new InvalidOperationException("Connection is not a valid Postgres connection.");
+        }, isReadOnlyOrIdempotent: false).ConfigureAwait(false);
+
+        return box!.Value;
+    }
+
+    private sealed class ResultBox<T>(T value)
+    {
+        public T Value { get; } = value;
+    }
+
     public async Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false)
         where T : BaseDomain
     {
@@ -238,7 +289,7 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
         if (list.Count == 0)
             return null;
 
-        var (tableName, columnNames, rows) = BulkDomainRowExtractor.Extract(
+        using var batch = BulkDomainRowExtractor.ExtractPooled(
             list,
             isUseDefaultWhenNull: isUseDefaultWhenNull,
             coalesceNullStringsToEmpty: false,
@@ -248,7 +299,7 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
         {
             if (connection.Driver is PostgresDriver pgDriver)
             {
-                return await pgDriver.BinaryCopyAsync(tableName, columnNames, rows).ConfigureAwait(false);
+                return await pgDriver.BinaryCopyAsync(batch.TableName, batch.ColumnNames, batch.Rows).ConfigureAwait(false);
             }
             throw new InvalidOperationException("Connection is not a valid Postgres connection.");
         });
@@ -261,7 +312,7 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
         if (list.Count == 0)
             return null;
 
-        var (tableName, columnNames, pkColumns, rows) = BulkDomainRowExtractor.ExtractWithKeys(
+        using var batch = BulkDomainRowExtractor.ExtractWithKeysPooled(
             list,
             isUseDefaultWhenNull: isUseDefaultWhenNull,
             coalesceNullStringsToEmpty: false,
@@ -271,9 +322,39 @@ public class PostgresFactoryWrapper : BaseDbFactoryWrapper, IPostgresFactoryWrap
         {
             if (connection.Driver is PostgresDriver pgDriver)
             {
-                return await pgDriver.BinaryMergeAsync(tableName, columnNames, pkColumns, rows).ConfigureAwait(false);
+                return await pgDriver.BinaryMergeAsync(batch.TableName, batch.ColumnNames, batch.PrimaryKeyColumns, batch.Rows).ConfigureAwait(false);
             }
             throw new InvalidOperationException("Connection is not a valid Postgres connection.");
         });
     }
+
+    public Task<Dictionary<Guid, long>> ReadVersionsAsync(
+        string qualifiedTable,
+        string pkColumn,
+        IEnumerable<Guid> pkValues,
+        string versionColumn = "version_id",
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ReadVersionsAsync(this, qualifiedTable, pkColumn, pkValues, versionColumn, cancellationToken);
+
+    public Task<long?> ReadVersionAsync(
+        string qualifiedTable,
+        string pkColumn,
+        object pkValue,
+        string versionColumn = "version_id",
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ReadVersionAsync(this, qualifiedTable, pkColumn, pkValue, versionColumn, cancellationToken);
+
+    public IBaseNpOnDbCommand? BuildLockCommand(string lockKey) =>
+        PostgresSagaAdapterSupport.BuildLockCommand(EDb.Postgres, lockKey);
+
+    public Task<SagaMergeBatchResult> ExecuteSagaMergeAsync(
+        SagaMergeExecutionRequest request,
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ExecuteSagaMergeAsync(this, EDb.Postgres, request, cancellationToken);
+
+    public Task<int> ExecuteSagaOutboxOnlyAsync(
+        IReadOnlyList<SagaOutboxExplicitItem> outboxItems,
+        IReadOnlyList<string>? lockKeys = null,
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ExecuteOutboxOnlyAsync(this, EDb.Postgres, outboxItems, lockKeys, cancellationToken);
 }

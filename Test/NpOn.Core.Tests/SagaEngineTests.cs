@@ -4,6 +4,7 @@ using Xunit;
 
 namespace NpOn.Core.Tests;
 
+[Collection("DriverGcBenchmarks")]
 public class SagaEngineTests
 {
     [Fact]
@@ -22,6 +23,39 @@ public class SagaEngineTests
         Assert.NotEqual(0L, hash1A);
         Assert.Equal(hash1A, hash1B); // Deterministic
         Assert.NotEqual(hash1A, hash2); // Collision free for different keys
+    }
+
+    [Fact]
+    public void SagaKeyHasher_Hash64_LongKeyOver256Bytes_UsesArrayPool_MatchesByteSpan_WithZeroGcGen2()
+    {
+        string longAscii = new string('K', 512) + "#tenant_99";
+        string longUtf8 = string.Concat(Enumerable.Repeat("bệnh_nhân_01#", 40));
+        byte[] utf8Bytes = System.Text.Encoding.UTF8.GetBytes(longUtf8);
+        Assert.True(System.Text.Encoding.UTF8.GetMaxByteCount(longUtf8.Length) > 256);
+
+        long expectedLongUtf8Hash = SagaKeyHasher.Hash64(utf8Bytes.AsSpan());
+        Assert.Equal(
+            SagaKeyHasher.Hash64(System.Text.Encoding.UTF8.GetBytes(longAscii)),
+            SagaKeyHasher.Hash64(longAscii.AsSpan()));
+        Assert.Equal(expectedLongUtf8Hash, SagaKeyHasher.Hash64(longUtf8.AsSpan()));
+
+        // Warmup
+        for (int i = 0; i < 200; i++)
+            _ = SagaKeyHasher.Hash64(longUtf8.AsSpan());
+
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        int gen2Before = GC.CollectionCount(2);
+        long lastHash = 0;
+        for (int i = 0; i < 10_000; i++)
+        {
+            lastHash = SagaKeyHasher.Hash64(longUtf8.AsSpan());
+            if (lastHash != expectedLongUtf8Hash)
+                throw new InvalidOperationException($"Hash mismatch at iteration {i}");
+        }
+        int gen2Delta = GC.CollectionCount(2) - gen2Before;
+
+        Assert.Equal(expectedLongUtf8Hash, lastHash);
+        Assert.Equal(0, gen2Delta);
     }
 
     [Fact]

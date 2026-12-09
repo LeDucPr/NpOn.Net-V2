@@ -937,7 +937,10 @@ public class PermissionSelfHealingTests
     private static string CreateJwtToken(
         Guid accountId, EPermission permission, DateTime tokenCreatedUtcExpiry, DateTime? jwtExpOverride = null)
     {
-        byte[] key = Encoding.UTF8.GetBytes(TestJwtSecret);
+        string activeSecret = EApplicationConfiguration.JwtTokensKey.GetAppSettingConfig().AsDefaultString();
+        if (string.IsNullOrWhiteSpace(activeSecret))
+            activeSecret = TestJwtSecret;
+        byte[] key = Encoding.UTF8.GetBytes(activeSecret);
         List<Claim> claims =
         [
             new(ContextServiceCode.SessionCode, $"sid-{accountId}"),

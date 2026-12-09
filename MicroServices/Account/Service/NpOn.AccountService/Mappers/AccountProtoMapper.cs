@@ -316,7 +316,9 @@ public static partial class AccountProtoMapper
             MemberExcludes = c.MemberExcludes.Count > 0 ? c.MemberExcludes.Select(ParseGuidOrEmpty).ToArray() : null,
             MemberAdds = c.MemberAdds.Count > 0 ? c.MemberAdds.Select(ParseGuidOrEmpty).ToArray() : null,
             GroupTypes = c.GroupTypes.Select(x => (EAccountGroupType)x).ToArray()
-        }).ToArray()
+        }).ToArray(),
+        RequesterLeader = r.HasRequesterLeader ? ParseGuidOrEmpty(r.RequesterLeader) : null,
+        IsAdmin = r.HasIsAdmin && r.IsAdmin
     };
 
     public static AccountGroupSearchQuery ToGroupSearchQuery(ProtoAccount.AccountGroupSearchQuery r) => new()

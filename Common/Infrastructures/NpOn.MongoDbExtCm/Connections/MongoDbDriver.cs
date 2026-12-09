@@ -2,10 +2,12 @@ using Common.Extensions.NpOn.CommonDb.Connections;
 using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
+using Common.Extensions.NpOn.ICommonDb.Transactions;
 using Common.Infrastructures.NpOn.MongoDbExtCm.Bsons;
 using Common.Infrastructures.NpOn.MongoDbExtCm.Results;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Clusters;
 
 namespace Common.Infrastructures.NpOn.MongoDbExtCm.Connections;
 
@@ -18,12 +20,18 @@ public class MongoDbDriver : NpOnDbDriver
 {
     private MongoClient?              _client;
     private IMongoDatabase?           _database;
+    private bool?                     _probedMultiDocTxSupport;
 
     public sealed override string Name    { get; set; } = "MongoDB";
     public sealed override string Version { get; set; } = "Unknown";
+    public Exception? LastConnectionException { get; private set; }
 
     public override bool IsValidSession => _client != null && _database != null;
     public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
+
+    public virtual bool IsReplicaSetOrSharded =>
+        _probedMultiDocTxSupport ??
+        (_client?.Cluster.Description.Type is ClusterType.ReplicaSet or ClusterType.Sharded);
 
     public MongoDbDriver(MongoNpOnDbConnectOption option) : base(option) { }
 
@@ -34,9 +42,12 @@ public class MongoDbDriver : NpOnDbDriver
     public override async Task ConnectAsync(CancellationToken cancellationToken)
     {
         if (IsValidSession) return;
+        cancellationToken.ThrowIfCancellationRequested();
 
         var staleClient = Interlocked.Exchange(ref _client, null);
         _database = null;
+        _probedMultiDocTxSupport = null;
+        LastConnectionException = null;
         if (staleClient != null)
         {
             try
@@ -66,11 +77,25 @@ public class MongoDbDriver : NpOnDbDriver
             Name      = $"MongoDB {Version}";
             _client   = createdClient;
             _database = database;
+
+            try
+            {
+                var hello = await database.RunCommandAsync<BsonDocument>(
+                    new BsonDocument("hello", 1), cancellationToken: cancellationToken).ConfigureAwait(false);
+                _probedMultiDocTxSupport = hello.Contains("setName") ||
+                    (hello.TryGetValue("msg", out var msgVal) && msgVal.IsString && msgVal.AsString == "isdbgrid");
+            }
+            catch
+            {
+                _probedMultiDocTxSupport = createdClient.Cluster.Description.Type is ClusterType.ReplicaSet or ClusterType.Sharded;
+            }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            LastConnectionException = ex;
             _client   = null;
             _database = null;
+            _probedMultiDocTxSupport = null;
             if (createdClient != null)
             {
                 try
@@ -82,6 +107,35 @@ public class MongoDbDriver : NpOnDbDriver
                     // Ignore dispose errors on failed connect.
                 }
             }
+            throw;
+        }
+    }
+
+    public virtual async Task<bool> ProbeSupportsMultiDocTransactionsAsync(CancellationToken cancellationToken = default)
+    {
+        if (!IsValidSession || _database == null || _client == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_probedMultiDocTxSupport.HasValue)
+            return _probedMultiDocTxSupport.Value;
+
+        if (_database == null || _client == null)
+            return false;
+
+        try
+        {
+            var hello = await _database.RunCommandAsync<BsonDocument>(
+                new BsonDocument("hello", 1), cancellationToken: cancellationToken).ConfigureAwait(false);
+            bool supported = hello.Contains("setName") ||
+                (hello.TryGetValue("msg", out var msgVal) && msgVal.IsString && msgVal.AsString == "isdbgrid");
+            _probedMultiDocTxSupport = supported;
+            return supported;
+        }
+        catch
+        {
+            return _client.Cluster.Description.Type is ClusterType.ReplicaSet or ClusterType.Sharded;
         }
     }
 
@@ -110,7 +164,9 @@ public class MongoDbDriver : NpOnDbDriver
     public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
     {
         if (!IsValidSession || _database == null)
-            return new MongoResultSetWrapper().SetFail(EDbError.Session);
+            return LastConnectionException != null
+                ? new MongoResultSetWrapper().SetFail(LastConnectionException)
+                : new MongoResultSetWrapper().SetFail(EDbError.Session);
 
         // ── Legacy MongoCommand (raw BSON filter string) ──────────────────────
         if (command is INpOnDbCommand legacyCmd && command is not MongoDbCommand)
@@ -165,9 +221,9 @@ public class MongoDbDriver : NpOnDbDriver
                 _ => new MongoResultSetWrapper().SetFail(EDbError.Command)
             };
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return new MongoResultSetWrapper().SetFail(EDbError.CommandText);
+            return new MongoResultSetWrapper().SetFail(ex);
         }
         finally
         {
@@ -426,11 +482,150 @@ public class MongoDbDriver : NpOnDbDriver
         var summary = new BsonDocument
         {
             { "inserted",  result.InsertedCount  },
+            { "matched",   result.MatchedCount   },
             { "modified",  result.ModifiedCount  },
             { "deleted",   result.DeletedCount   },
             { "upserted",  result.Upserts.Count  }
         };
         return new MongoResultSetWrapper([summary]);
+    }
+
+    public virtual Task<BulkWriteResult<BsonDocument>> ExecBulkWriteRawAsync(
+        string collectionName,
+        IReadOnlyList<WriteModel<BsonDocument>> models,
+        bool isOrdered = true,
+        CancellationToken cancellationToken = default) =>
+        ExecBulkWriteRawAsync(collectionName, models, isOrdered, session: null, cancellationToken);
+
+    public virtual async Task<BulkWriteResult<BsonDocument>> ExecBulkWriteRawAsync(
+        string collectionName,
+        IReadOnlyList<WriteModel<BsonDocument>> models,
+        bool isOrdered,
+        IClientSessionHandle? session,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsValidSession || _database == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_database == null)
+            throw new InvalidOperationException("MongoDB session is not connected.");
+
+        var collection = _database.GetCollection<BsonDocument>(collectionName);
+        var opts = new BulkWriteOptions { IsOrdered = isOrdered };
+        return session != null
+            ? await collection.BulkWriteAsync(session, models, opts, cancellationToken).ConfigureAwait(false)
+            : await collection.BulkWriteAsync(models, opts, cancellationToken).ConfigureAwait(false);
+    }
+
+    public virtual Task<IReadOnlyList<BsonDocument>> FindRawAsync(
+        string collectionName,
+        BsonDocument filter,
+        BsonDocument? projection = null,
+        bool majorityReadConcern = false,
+        CancellationToken cancellationToken = default) =>
+        FindRawAsync(collectionName, filter, projection, majorityReadConcern, session: null, cancellationToken);
+
+    public virtual async Task<IReadOnlyList<BsonDocument>> FindRawAsync(
+        string collectionName,
+        BsonDocument filter,
+        BsonDocument? projection,
+        bool majorityReadConcern,
+        IClientSessionHandle? session,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsValidSession || _database == null)
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_database == null)
+            throw new InvalidOperationException("MongoDB session is not connected.");
+
+        var collection = majorityReadConcern
+            ? _database.GetCollection<BsonDocument>(collectionName).WithReadConcern(ReadConcern.Majority)
+            : _database.GetCollection<BsonDocument>(collectionName);
+
+        var opts = new FindOptions<BsonDocument>();
+        if (projection != null)
+            opts.Projection = projection;
+
+        using var cursor = session != null
+            ? await collection.FindAsync(session, filter, opts, cancellationToken).ConfigureAwait(false)
+            : await collection.FindAsync(filter, opts, cancellationToken).ConfigureAwait(false);
+        return await cursor.ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public virtual async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<IMongoDatabase, IClientSessionHandle, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        bool supported = await ProbeSupportsMultiDocTransactionsAsync(cancellationToken).ConfigureAwait(false);
+        if (!supported)
+        {
+            throw new NotSupportedException(
+                "MongoDB standalone topology does not support multi-document ACID transactions (requires ReplicaSet or Sharded cluster).");
+        }
+
+        using var session = await _client!.StartSessionAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        session.StartTransaction();
+        try
+        {
+            var result = await action(_database!, session, cancellationToken).ConfigureAwait(false);
+            await session.CommitTransactionAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            try
+            {
+                await session.AbortTransactionAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore abort errors
+            }
+            throw;
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    public override async Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>> ExecuteWithTransaction(
+        IEnumerable<IBaseNpOnDbCommand> commands,
+        CancellationToken cancellationToken = default)
+    {
+        bool supported = await ProbeSupportsMultiDocTransactionsAsync(cancellationToken).ConfigureAwait(false);
+        if (!supported)
+        {
+            throw new NotSupportedException(
+                "MongoDB standalone topology does not support multi-document ACID transactions (requires ReplicaSet or Sharded cluster).");
+        }
+
+        return await ExecuteInTransactionAsync(async (_, _, ct) =>
+        {
+            var results = new Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>();
+            foreach (var cmd in commands)
+            {
+                ct.ThrowIfCancellationRequested();
+                var res = await Execute(cmd).ConfigureAwait(false);
+                results[cmd] = res;
+                if (!res.Status)
+                {
+                    throw res.LastException ?? new InvalidOperationException(res.ErrorMessage ?? "MongoDB transaction command failed.");
+                }
+            }
+            return results;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    protected override Task<INpOnDbTransaction> CreateTransaction(CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException(
+            "MongoDB uses IClientSessionHandle transactions via ExecuteInTransactionAsync (ReplicaSet/Sharded only).");
     }
 
     // ─────────────────────────────────────────────────────────────────────────

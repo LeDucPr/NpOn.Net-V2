@@ -3,7 +3,7 @@
 /// <summary>
 /// Single key
 /// </summary>
-[AttributeUsage(AttributeTargets.Property, AllowMultiple = true)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = true)]
 public sealed class PkAttribute : Attribute
 {
     public string? PrimaryKeyName { get; }
@@ -19,7 +19,7 @@ public sealed class PkAttribute : Attribute
 /// Multiple keys
 /// </summary>
 /// <typeparam name="T"></typeparam>
-[AttributeUsage(AttributeTargets.Property, AllowMultiple = true)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = true)]
 public sealed class PkAttribute<T> : Attribute where T : BaseCtrl
 {
     public Type RelatedType => typeof(T);

@@ -59,6 +59,7 @@ using ProtoGeneral = NpOn.Protos.General.V1;
 
 namespace NpOn.Core.Tests;
 
+[Collection("DriverGcBenchmarks")]
 public class QueryDeployAndResilienceTests
 {
     private static void EnsureCachingEnabledConfig()
@@ -435,6 +436,10 @@ public class QueryDeployAndResilienceTests
             MessageContent = new TestRabbitContent { Payload = "resilience-check" }
         };
 
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
         var unobserved = 0;
         EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, args) =>
         {
@@ -448,6 +453,7 @@ public class QueryDeployAndResilienceTests
             await Task.Delay(350);
             GC.Collect();
             GC.WaitForPendingFinalizers();
+            GC.Collect();
         }
         finally
         {
@@ -704,6 +710,7 @@ public class QueryDeployAndResilienceTests
 
         var conn = new FakeReconnectingRabbitConnection(channel1Proxy);
         using var consumer = new TestRabbitConsumer(conn);
+        await consumer.StartAsync();
 
         Assert.Equal(1, channel1State.ConsumeCallCount);
         Assert.Equal(0, channel2State.ConsumeCallCount);
@@ -752,6 +759,7 @@ public class QueryDeployAndResilienceTests
 
         var conn = new FakeReconnectingRabbitConnection(channel1Proxy);
         using var consumer = new TestRabbitConsumer(conn);
+        await consumer.StartAsync();
         Assert.Equal(1, channel1State.ConsumeCallCount);
 
         // Simulate EnsureConnectedAsync() synchronously firing ReconnectedAsync while UseDefault() runs.
@@ -783,6 +791,7 @@ public class QueryDeployAndResilienceTests
 
         var conn = new FakeReconnectingRabbitConnection(channel1Proxy);
         using var consumer = new TestRabbitConsumer(conn);
+        await consumer.StartAsync();
         Assert.Equal(1, channel1State.ConsumeCallCount);
 
         // Simulate RabbitMqConnection.CreateConnection() having already disposed channel1 before UseDefault unsubscribes.
@@ -1239,4 +1248,59 @@ public class QueryDeployAndResilienceTests
     }
 
     #endregion
+
+    [Fact]
+    public async Task WrapperCacheStore_ConcurrentAsync_GetOrAdd_FaultEviction_And_AddOrUpdateAsync_ShouldSucceedWithoutBlocking()
+    {
+        var cache = new WrapperCacheStore<string, int>();
+
+        // 1. Concurrent GetOrAddAsync stampede protection (20 callers -> 1 factory invocation)
+        int calls = 0;
+        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = Enumerable.Range(0, 20).Select(_ => cache.GetOrAddAsync("stampede", async _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return await tcs.Task;
+        })).ToArray();
+
+        tcs.SetResult(42);
+        int[] results = await Task.WhenAll(tasks);
+        Assert.Equal(1, calls);
+        Assert.All(results, v => Assert.Equal(42, v));
+
+        // 2. Fault eviction: failed factory must NOT poison subsequent GetOrAddAsync calls
+        int attempt = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cache.GetOrAddAsync("flaky", _ =>
+        {
+            Interlocked.Increment(ref attempt);
+            return Task.FromException<int>(new InvalidOperationException("transient"));
+        }));
+
+        int recovered = await cache.GetOrAddAsync("flaky", _ =>
+        {
+            Interlocked.Increment(ref attempt);
+            return Task.FromResult(99);
+        });
+        Assert.Equal(2, attempt);
+        Assert.Equal(99, recovered);
+
+        // 3. TTL expiry refresh
+        int ttlCalls = 0;
+        var first = await cache.GetOrAddAsync("ttl", _ => Task.FromResult(++ttlCalls), TimeSpan.FromMilliseconds(20));
+        await Task.Delay(50);
+        var second = await cache.GetOrAddAsync("ttl", _ => Task.FromResult(++ttlCalls), TimeSpan.FromSeconds(10));
+        Assert.Equal(1, first);
+        Assert.Equal(2, second);
+
+        // 4. Sync AddOrUpdate & async AddOrUpdateAsync without GetAwaiter().GetResult() deadlock
+        int syncVal = cache.AddOrUpdate("sync-key", _ => 10, (_, cur) => cur + 5);
+        Assert.Equal(10, syncVal);
+        syncVal = cache.AddOrUpdate("sync-key", _ => 10, (_, cur) => cur + 5);
+        Assert.Equal(15, syncVal);
+
+        int asyncVal = await cache.AddOrUpdateAsync("async-key", _ => Task.FromResult(100), (_, cur) => Task.FromResult(cur + 25));
+        Assert.Equal(100, asyncVal);
+        asyncVal = await cache.AddOrUpdateAsync("async-key", _ => Task.FromResult(100), (_, cur) => Task.FromResult(cur + 25));
+        Assert.Equal(125, asyncVal);
+    }
 }

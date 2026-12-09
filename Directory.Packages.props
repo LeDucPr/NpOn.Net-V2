@@ -14,6 +14,7 @@
     <PackageVersion Include="Google.Protobuf" Version="3.27.0" />
     <PackageVersion Include="Grpc.AspNetCore" Version="2.64.0" />
     <PackageVersion Include="Grpc.Core.Api" Version="2.71.0" />
+    <PackageVersion Include="Grpc.Net.Client" Version="2.71.0" />
     <PackageVersion Include="Grpc.Net.ClientFactory" Version="2.71.0" />
     <PackageVersion Include="Grpc.Tools" Version="2.64.0" />
     <PackageVersion Include="JetBrains.Annotations" Version="2025.2.2" />
@@ -55,7 +56,6 @@
     <PackageVersion Include="Serilog.AspNetCore" Version="9.0.0" />
     <PackageVersion Include="Serilog.Sinks.Console" Version="6.0.0" />
     <PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
-    <PackageVersion Include="SqlConnection" Version="1.0.4" />
     <PackageVersion Include="StackExchange.Redis" Version="2.9.11" />
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.14.0" />
     <PackageVersion Include="System.Reactive" Version="6.1.0" />
@@ -97,8 +97,10 @@
     <PackageVersion Include="NpOn.Saga" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.CassandraFactory" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.ClickHouseFactory" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.DuckDbFactory" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.ElasticSearchFactory" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.GenericDbFactory" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.MongoDbFactory" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.MssqlFactory" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.MySqlFactory" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.Neo4JFactory" Version="$(NpOnPackageVersion)" />

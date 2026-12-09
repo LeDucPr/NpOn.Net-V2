@@ -302,6 +302,8 @@ message AccountGroupCopyComponentCommand {
 message AccountGroupCopyCommand {
   string group_id_need_copy = 1;
   repeated AccountGroupCopyComponentCommand components = 2;
+  optional string requester_leader = 3;
+  optional bool is_admin = 4;
 }
 
 message AccountGroupSearchQuery {

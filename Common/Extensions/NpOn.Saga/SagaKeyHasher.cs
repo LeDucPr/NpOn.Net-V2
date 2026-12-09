@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Common.Extensions.NpOn.Saga;
@@ -22,12 +23,25 @@ public static class SagaKeyHasher
             return 0;
 
         int maxByteCount = Encoding.UTF8.GetMaxByteCount(text.Length);
-        Span<byte> utf8Bytes = maxByteCount <= 256 ? stackalloc byte[maxByteCount] : new byte[maxByteCount];
-        int actualBytes = Encoding.UTF8.GetBytes(text, utf8Bytes);
-        var bytes = utf8Bytes[..actualBytes];
+        if (maxByteCount <= 256)
+        {
+            Span<byte> utf8Bytes = stackalloc byte[maxByteCount];
+            int actualBytes = Encoding.UTF8.GetBytes(text, utf8Bytes);
+            ulong hash = Hash64Internal(utf8Bytes[..actualBytes]);
+            return unchecked((long)hash);
+        }
 
-        ulong hash = Hash64Internal(bytes);
-        return unchecked((long)hash);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(maxByteCount);
+        try
+        {
+            int actualBytes = Encoding.UTF8.GetBytes(text, rented);
+            ulong hash = Hash64Internal(rented.AsSpan(0, actualBytes));
+            return unchecked((long)hash);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     /// <summary>

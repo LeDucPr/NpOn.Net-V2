@@ -15,6 +15,7 @@ public class Neo4JDriver : NpOnDbDriver
 
     public sealed override string Name { get; set; } = "Neo4j";
     public sealed override string Version { get; set; } = "Unknown";
+    public Exception? LastConnectionException { get; private set; }
 
     public override bool IsValidSession => _driver != null;
     public override EDbPoolStrategy? PreferredPoolStrategy => EDbPoolStrategy.MultiplexedSingleton;
@@ -31,6 +32,7 @@ public class Neo4JDriver : NpOnDbDriver
     {
         if (IsValidSession) return;
 
+        LastConnectionException = null;
         IDriver? createdDriver = null;
         try
         {
@@ -62,8 +64,9 @@ public class Neo4JDriver : NpOnDbDriver
 
             _driver = createdDriver;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            LastConnectionException = ex;
             _driver = null;
             if (createdDriver != null)
             {
@@ -76,6 +79,7 @@ public class Neo4JDriver : NpOnDbDriver
                     // Ignore dispose errors on failed connect.
                 }
             }
+            throw;
         }
     }
 
@@ -98,7 +102,9 @@ public class Neo4JDriver : NpOnDbDriver
     public override async Task<INpOnWrapperResult> Execute(IBaseNpOnDbCommand? command)
     {
         if (!IsValidSession || _driver == null)
-            return new Neo4JResultSetWrapper().SetFail(EDbError.Session);
+            return LastConnectionException != null
+                ? new Neo4JResultSetWrapper().SetFail(LastConnectionException)
+                : new Neo4JResultSetWrapper().SetFail(EDbError.Session);
 
         if (command is not INpOnDbCommand execCommand || string.IsNullOrWhiteSpace(execCommand.CommandText))
             return new Neo4JResultSetWrapper().SetFail(EDbError.Command);
@@ -184,6 +190,10 @@ public class Neo4JDriver : NpOnDbDriver
 
             throw;
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             if (results.Count == 0)
@@ -194,7 +204,7 @@ public class Neo4JDriver : NpOnDbDriver
                     results.TryAdd(cmd, failResult);
                 }
             }
-            throw new ObjectDisposedException("");
+            throw;
         }
         finally
         {

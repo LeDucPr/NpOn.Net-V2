@@ -21,6 +21,7 @@ public abstract class CommonProgram
     public const string RateLimitPolicyApiDefault = "api-default";
 
     protected readonly string[] Args;
+    private IWebHostEnvironment? _hostEnvironment;
     protected virtual bool UseControllers => true;
     protected virtual EInterServiceIdentity[] AllowedInterServiceIdentities => [];
 
@@ -171,16 +172,39 @@ public abstract class CommonProgram
         }
 
         // Register JWT token service (active in Jwt mode; retained in DI for backward-compatible GrpcHeaderConfig resolution)
+        bool isDevelopment = _hostEnvironment?.IsDevelopment()
+            ?? string.Equals(
+                Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"),
+                Environments.Development,
+                StringComparison.OrdinalIgnoreCase);
         var interServiceSecret =
             EApplicationConfiguration.InterServiceSecretKey.GetAppSettingConfig().AsDefaultString();
+        string resolvedSecret = ResolveAndValidateInterServiceSecret(isDevelopment, interServiceSecret);
+
         var tokenLifetimeMinutes = EApplicationConfiguration.InterServiceTokenLifetimeMinutes.GetAppSettingConfig()
             .AsDefaultInt();
         var keyRotationMinutes = EApplicationConfiguration.InterServiceKeyRotationMinutes.GetAppSettingConfig()
             .AsDefaultInt();
         services.AddSingleton<IInterServiceTokenService>(new InterServiceTokenService(
-            string.IsNullOrWhiteSpace(interServiceSecret) ? "NpOn-InterService-Secret-Key-2024-Change-In-Production" : interServiceSecret,
+            resolvedSecret,
             tokenLifetimeMinutes > 0 ? TimeSpan.FromMinutes(tokenLifetimeMinutes) : TimeSpan.FromHours(1),
             keyRotationMinutes > 0 ? TimeSpan.FromMinutes(keyRotationMinutes) : TimeSpan.FromHours(6)));
+    }
+
+    public static string ResolveAndValidateInterServiceSecret(bool isDevelopment, string? interServiceSecret)
+    {
+        if (!isDevelopment &&
+            (string.IsNullOrWhiteSpace(interServiceSecret) ||
+             string.Equals(interServiceSecret.Trim(), InterServiceTokenService.DefaultDevPlaceholderSecret, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                "InterServiceSecretKey must be explicitly configured with a non-default secret outside the Development environment.");
+        }
+
+        return string.IsNullOrWhiteSpace(interServiceSecret)
+            ? InterServiceTokenService.DefaultDevPlaceholderSecret
+            : interServiceSecret;
     }
 
     /// <summary>
@@ -346,6 +370,7 @@ public abstract class CommonProgram
     private WebApplicationBuilder CreateDefaultBuilder(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
+        _hostEnvironment = builder.Environment;
 
         // add custom config (only new version) // appsettings.YAML
         builder.Configuration.Sources.Clear(); // clear appsettings.JSON

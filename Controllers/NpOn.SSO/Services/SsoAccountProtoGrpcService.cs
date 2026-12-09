@@ -1,6 +1,8 @@
 using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Services;
 using Grpc.Core;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using NpOn.Protos.Account.V1;
 using NpOn.Protos.Sso.V1;
 
@@ -9,11 +11,13 @@ namespace Controllers.NpOn.SSO.Services;
 /// <summary>
 /// Schema-First public gRPC endpoint exposed by NpOn.SSO (replaces Code-First IAccountGrpcController).
 /// </summary>
+[Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
 public sealed class SsoAccountProtoGrpcService(
     AuthenticationProtoService.AuthenticationProtoServiceClient authenticationProtoClient,
     ContextService contextService)
     : SsoAccountProtoService.SsoAccountProtoServiceBase
 {
+    [AllowAnonymous]
     public override async Task<SsoAccountLoginResponseProto> Login(
         AccountLoginRequest request,
         ServerCallContext context)

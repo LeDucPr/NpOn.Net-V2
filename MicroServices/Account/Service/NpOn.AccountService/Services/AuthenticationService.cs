@@ -7,8 +7,8 @@ using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.CommonScope;
+using Common.Extensions.NpOn.Saga;
 using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
-using Common.Infrastructures.NpOn.RabbitMqExtMs.Events;
 using Common.Infrastructures.NpOn.RabbitMqExtMs.Senders;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.TwoWay;
 using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
@@ -20,7 +20,6 @@ using MicroServices.Account.Definitions.NpOn.AccountEnum;
 using MicroServices.Account.Definitions.NpOn.ShareAccountConstant;
 using MicroServices.Account.Service.NpOn.IAccountService;
 using MicroServices.Account.StorageAdapter.NpOn.IAccountStorageAdapter;
-using MicroServices.Tracker.Service.NpOn.Tracker2WayService.Zero2Way.TriggersAndMessages.Messages;
 using Microsoft.IdentityModel.Tokens;
 
 namespace MicroServices.Account.Service.NpOn.AccountService.Services;
@@ -32,15 +31,18 @@ public class AuthenticationService(
     IZeroMqTwoWayFactory zeroMqTwoWayFactory,
     IAccountPermissionService accountPermissionService,
     IAccountTokenAndPermissionRedisRepository redisRepository,
-    IRabbitMqProducer rabbitMqProducer,
+    IRabbitMqProducer? rabbitMqProducer,
     // IKafkaProducer kafkaProducer,
-    ILogger<CommonService> logger
+    ILogger<CommonService> logger,
+    ISagaRuntimeAccessor? sagaRuntimeAccessor = null
 ) : CommonService(logger), IAuthenticationService
 {
     private readonly int _expireTokenMinutes =
         EApplicationConfiguration.LoginTokenExpiresTime.GetAppSettingConfig().AsDefaultInt() != 0
             ? EApplicationConfiguration.LoginTokenExpiresTime.GetAppSettingConfig().AsDefaultInt()
             : 480;
+    private readonly IRabbitMqProducer? _legacyRabbitMqProducer = rabbitMqProducer;
+    private readonly IZeroMqTwoWayFactory? _zeroMqTwoWayFactory = zeroMqTwoWayFactory;
 
     #region Signup And Accept
 
@@ -72,28 +74,38 @@ public class AuthenticationService(
 
             Contracts.NpOn.AccountServiceDomain.Domains.Account account =
                 new Contracts.NpOn.AccountServiceDomain.Domains.Account(command);
-            if (!(await baseRepository.Add([account]))?.Status ?? false)
-            {
-                response.SetFail("Add new Account fail");
-                return;
-            }
 
-            List<AccountRModel>? createdAccounts =
-                await authenticationStorageAdapter.AccountGetByNumberPhoneOrEmailOrUsername(
-                    command.PhoneNumber, command.Email, command.UserName);
-            AccountRModel? createdAccount = createdAccounts?.FirstOrDefault(x =>
-                string.Equals(x.UserName, command.UserName, StringComparison.Ordinal));
-            if (createdAccount == null)
+            AccountRModel createdAccount = new()
             {
-                response.SetFail("Save Account Login fail after create account");
-                return;
-            }
+                Id = account.Id,
+                UserName = account.UserName,
+                Password = account.Password,
+                FullName = account.FullName,
+                PhoneNumber = account.PhoneNumber,
+                AvatarUrl = account.AvatarUrl,
+                Permission = account.Permission,
+                Email = account.Email,
+                CreatedAt = account.CreatedAt,
+                UpdatedAt = account.UpdatedAt,
+                Status = account.Status
+            };
 
             AccountLoginRModel accountLoginRModel = CreateToken(createdAccount, command.AuthType);
-            rabbitMqProducer.AddEvent(new RabbitMqEvent<AccountSaveLoginEvent>()
+            var sagaCommit = await baseRepository
+                .WithSaga(account.Id, sagaRuntimeAccessor)
+                .Merge([account], isUseDefaultWhenNull: false)
+                .PublishOutboxEvent(
+                    "acc_srv_account_login",
+                    accountLoginRModel.SessionId,
+                    accountLoginRModel.ToLoginEvent(),
+                    preVersion: 0,
+                    postVersion: 1)
+                .CommitAsync(response, "Add new Account fail");
+
+            if (!sagaCommit.Succeeded)
             {
-                MessageContent = accountLoginRModel.ToLoginEvent()
-            });
+                return;
+            }
 
             response.Data = accountLoginRModel;
             response.SetSuccess();
@@ -185,7 +197,7 @@ public class AuthenticationService(
             Contracts.NpOn.AccountServiceDomain.Domains.Account accountChangeStatus =
                 new Contracts.NpOn.AccountServiceDomain.Domains.Account(existAccounts);
             accountChangeStatus.ChangeNewPassword(command);
-            if (!(await baseRepository.Update([accountChangeStatus]))?.Status ?? false)
+            if (!((await baseRepository.Update([accountChangeStatus]))?.Status ?? false))
             {
                 response.SetFail($"Account Change Password fail");
                 response.Data = false;
@@ -234,13 +246,6 @@ public class AuthenticationService(
             AccountLoginRModel accountLoginRModel = CreateToken(
                 accountRModel, query.AuthType /*, ELoginType.Default*/);
 
-            // Gọi hàm và vứt đuôi .FireAndForget() vào là xong, gọn gàng, tự khởi động ngầm
-            zeroMqTwoWayFactory.TrySendTo(
-                new[] { EUrlConfiguration.TrackerServiceUrl }, 
-                new TrackerTest2WayRequestCommand { Action = "CC" }
-            ).FireAndForget();
-            
-            
             if (query.IsEnableMultiDevice)
             {
             }
@@ -250,10 +255,21 @@ public class AuthenticationService(
             //     MessageContent = accountLoginRModel.ToLoginEvent()
             // });
 
-            rabbitMqProducer.AddEvent(new RabbitMqEvent<AccountSaveLoginEvent>()
+            var loginSagaCommit = await baseRepository
+                .WithSaga(accountRModel.Id, sagaRuntimeAccessor)
+                .PublishOutboxEvent(
+                    "acc_srv_account_login",
+                    accountLoginRModel.SessionId,
+                    accountLoginRModel.ToLoginEvent(),
+                    preVersion: 0,
+                    postVersion: 1)
+                .CommitAsync(response, "Login outbox fail");
+
+            if (!loginSagaCommit.Succeeded)
             {
-                MessageContent = accountLoginRModel.ToLoginEvent()
-            });
+                return;
+            }
+
             response.Data = accountLoginRModel;
             response.SetSuccess();
         });
@@ -280,12 +296,6 @@ public class AuthenticationService(
                 return;
             }
 
-            // logout for old session
-            rabbitMqProducer.AddEvent(new RabbitMqEvent<AccountSaveLogoutEvent>()
-            {
-                MessageContent = accountRModel.ToLogoutEvent(),
-            });
-
             // get account to sync for new session 
 
             string accountId = accountRModel.AccountId.AsDefaultString();
@@ -300,10 +310,26 @@ public class AuthenticationService(
             AccountLoginRModel accountLoginRModel = CreateToken(
                 accountObject, query.AuthType /*, ELoginType.Default*/);
 
-            rabbitMqProducer.AddEvent(new RabbitMqEvent<AccountSaveLoginEvent>()
+            var refreshSagaCommit = await baseRepository
+                .WithSaga(accountObject.Id, sagaRuntimeAccessor)
+                .PublishOutboxEvent(
+                    "acc_srv_account_login",
+                    accountRModel.SessionId,
+                    accountRModel.ToLogoutEvent(),
+                    preVersion: 1,
+                    postVersion: 2)
+                .PublishOutboxEvent(
+                    "acc_srv_account_login",
+                    accountLoginRModel.SessionId,
+                    accountLoginRModel.ToLoginEvent(),
+                    preVersion: 0,
+                    postVersion: 1)
+                .CommitAsync(response, "RefreshToken outbox fail");
+
+            if (!refreshSagaCommit.Succeeded)
             {
-                MessageContent = accountLoginRModel.ToLoginEvent()
-            });
+                return;
+            }
 
             response.Data = accountLoginRModel;
             response.SetSuccess();
@@ -392,10 +418,20 @@ public class AuthenticationService(
 
             if (accountLoginInfoRModel.TokenStatus == ETokenStatus.Active)
             {
-                rabbitMqProducer.AddEvent(new RabbitMqEvent<AccountSaveLogoutEvent>()
+                var logoutSagaCommit = await baseRepository
+                    .WithSaga(accountLoginInfoRModel.AccountId, sagaRuntimeAccessor)
+                    .PublishOutboxEvent(
+                        "acc_srv_account_login",
+                        accountLoginInfoRModel.SessionId,
+                        accountLoginInfoRModel.ToLogoutEvent(),
+                        preVersion: 1,
+                        postVersion: 2)
+                    .CommitAsync(response, "Logout outbox fail");
+
+                if (!logoutSagaCommit.Succeeded)
                 {
-                    MessageContent = accountLoginInfoRModel.ToLogoutEvent(),
-                });
+                    return;
+                }
             }
 
             response.Data = "Logout successful";
@@ -409,7 +445,7 @@ public class AuthenticationService(
         {
             AccountLoginRModel accountLoginRModel = @event.ToObject();
             AccountLogin domain = new AccountLogin(accountLoginRModel);
-            if (!(await baseRepository.Add([domain]))?.Status ?? false)
+            if (!((await baseRepository.Add([domain]))?.Status ?? false))
             {
                 response.SetFail($"AccountLoginInfo save login fail");
                 return;
@@ -432,7 +468,7 @@ public class AuthenticationService(
             AccountLogin domain = new AccountLogin(accountLogin);
             domain.Logout();
 
-            if (!(await baseRepository.Update([domain]))?.Status ?? false)
+            if (!((await baseRepository.Update([domain]))?.Status ?? false))
             {
                 response.SetFail($"AccountLoginInfo save logout fail");
                 return;
@@ -505,22 +541,4 @@ public class AuthenticationService(
     }
 
     #endregion Private Method
-}
-
-public static class TaskExtensions
-{
-    public static void FireAndForget(this Task task)
-    {
-        // Nếu task xảy ra lỗi, bốc exception ra để log lại, tránh làm sập ứng dụng
-        task.ContinueWith(t =>
-        {
-            if (t.IsFaulted && t.Exception != null)
-            {
-                foreach (var ex in t.Exception.Flatten().InnerExceptions)
-                {
-                    // Console.WriteLine($"[Background Task Crash]: {ex.Message}");
-                }
-            }
-        }, TaskContinuationOptions.OnlyOnFaulted);
-    }
 }

@@ -211,6 +211,7 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
         bool isReadOnlyOrIdempotent) where TResult : class
     {
         var factory = Factory ?? throw new InvalidOperationException("Database Factory has not been initialized.");
+        ObjectDisposedException.ThrowIf(factory.IsDisposed, factory);
 
         for (int attempt = FirstAttempt; attempt <= MaxExecutionRetryAttempts; attempt++)
         {
@@ -225,6 +226,7 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
                 bool isSystemLevelFailure = IsConnectionDropOrTransientException(ex, connection.Driver.IsValidSession);
                 bool canRetry = isReadOnlyOrIdempotent
                                 && isSystemLevelFailure
+                                && !factory.IsDisposed
                                 && attempt < MaxExecutionRetryAttempts;
 
                 if (!canRetry)
@@ -258,6 +260,8 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
     /// </summary>
     private async Task<NpOnDbConnection> AcquireConnectionAsync(IDbDriverFactory factory)
     {
+        ObjectDisposedException.ThrowIf(factory.IsDisposed, factory);
+
         long timeoutSeconds = Math.Max(MinAcquireTimeoutSeconds, factory.ConnectionTimeoutSessions());
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         var retryDelay = InitialAcquireRetryDelay;
@@ -265,6 +269,7 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
 
         while (true)
         {
+            ObjectDisposedException.ThrowIf(factory.IsDisposed, factory);
             attempt++;
             try
             {
@@ -276,10 +281,12 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
             }
             catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
             {
+                ObjectDisposedException.ThrowIf(factory.IsDisposed, factory);
                 _logger?.LogWarning(ex, "Timeout while waiting to acquire DbConnection from pool.");
                 throw new TimeoutException("Timeout when trying to acquire a DB connection from the pool.", ex);
             }
-            catch (Exception ex) when (ex is DbException
+            catch (Exception ex) when (!factory.IsDisposed
+                                       && ex is DbException
                                            or IOException
                                            or SocketException
                                            or EndOfStreamException
@@ -289,6 +296,8 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
             {
                 _logger?.LogDebug(ex, "DBConnection acquisition failed on attempt {Attempt}, preparing retry...", attempt);
             }
+
+            ObjectDisposedException.ThrowIf(factory.IsDisposed, factory);
 
             if (cts.IsCancellationRequested)
             {
@@ -306,8 +315,9 @@ public abstract class BaseDbFactoryWrapper : IDbFactoryWrapper
             {
                 await Task.Delay(retryDelay, cts.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException ex)
+            catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
             {
+                ObjectDisposedException.ThrowIf(factory.IsDisposed, factory);
                 _logger?.LogError(ex, "BaseDbFactoryWrapper: Timeout while backing off for DB connection.");
                 throw new TimeoutException("Timeout when trying to acquire a DB connection from the pool.", ex);
             }

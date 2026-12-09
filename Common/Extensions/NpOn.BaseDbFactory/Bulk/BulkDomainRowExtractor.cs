@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Reflection;
@@ -6,6 +8,70 @@ using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
 
 namespace Common.Extensions.NpOn.BaseDbFactory.Bulk;
+
+public sealed class PooledBulkBatch : IDisposable, IReadOnlyList<object?[]>
+{
+    private readonly object?[][] _rowArrayBuffer;
+    private int _disposed;
+
+    public string TableName { get; }
+    public string[] ColumnNames { get; }
+    public string[] PrimaryKeyColumns { get; }
+    public int RowCount { get; }
+    public IReadOnlyList<object?[]> Rows => this;
+
+    internal PooledBulkBatch(
+        string tableName,
+        string[] columnNames,
+        string[] primaryKeyColumns,
+        object?[][] rowArrayBuffer,
+        int rowCount)
+    {
+        TableName = tableName;
+        ColumnNames = columnNames;
+        PrimaryKeyColumns = primaryKeyColumns;
+        _rowArrayBuffer = rowArrayBuffer;
+        RowCount = rowCount;
+    }
+
+    public int Count => RowCount;
+
+    public object?[] this[int index]
+    {
+        get
+        {
+            if ((uint)index >= (uint)RowCount)
+                throw new ArgumentOutOfRangeException(nameof(index));
+            return _rowArrayBuffer[index];
+        }
+    }
+
+    public IEnumerator<object?[]> GetEnumerator()
+    {
+        for (int i = 0; i < RowCount; i++)
+            yield return _rowArrayBuffer[i];
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        for (int i = 0; i < RowCount; i++)
+        {
+            var row = _rowArrayBuffer[i];
+            if (row != null)
+            {
+                ArrayPool<object?>.Shared.Return(row, clearArray: true);
+                _rowArrayBuffer[i] = null!;
+            }
+        }
+
+        ArrayPool<object?[]>.Shared.Return(_rowArrayBuffer, clearArray: true);
+    }
+}
 
 /// <summary>
 /// Shared Dynamic IL Emit bulk row extractor for all UDAL database factories
@@ -21,7 +87,9 @@ public static class BulkDomainRowExtractor
         string[] PrimaryKeyColumns,
         Type[] ColumnTypes,
         Func<object, object?[]> RowExtractor,
-        Func<object, object?[]> RowExtractorCoalescedStrings);
+        Func<object, object?[]> RowExtractorCoalescedStrings,
+        Action<object, object?[]> PooledRowExtractor,
+        Action<object, object?[]> PooledRowExtractorCoalescedStrings);
 
     private static readonly ConcurrentDictionary<Type, CompiledBulkSchema> SchemaCache = new();
 
@@ -37,9 +105,121 @@ public static class BulkDomainRowExtractor
         SchemaCache.GetOrAdd(type, BuildSchema);
 
     /// <summary>
-    /// Extracts table name, column names, and row arrays from a domain batch using cached IL Emit delegates.
+    /// Extracts table name, column names, and pooled row buffers from a domain batch using cached IL Emit delegates
+    /// and <see cref="ArrayPool{T}.Shared"/> (zero per-row heap allocation). Caller MUST dispose the returned batch.
+    /// </summary>
+    public static PooledBulkBatch ExtractPooled<T>(
+        IReadOnlyList<T> domains,
+        bool isUseDefaultWhenNull = false,
+        bool coalesceNullStringsToEmpty = false,
+        bool pruneAllDefaultColumns = false) where T : BaseDomain =>
+        ExtractWithKeysPooled(domains, isUseDefaultWhenNull, coalesceNullStringsToEmpty, pruneAllDefaultColumns);
+
+    /// <summary>
+    /// Extracts table name, column names, primary key columns, and pooled row buffers from a domain batch
+    /// using cached IL Emit delegates and <see cref="ArrayPool{T}.Shared"/>. Caller MUST dispose the returned batch.
+    /// </summary>
+    public static PooledBulkBatch ExtractWithKeysPooled<T>(
+        IReadOnlyList<T> domains,
+        bool isUseDefaultWhenNull = false,
+        bool coalesceNullStringsToEmpty = false,
+        bool pruneAllDefaultColumns = false) where T : BaseDomain
+    {
+        if (domains == null || domains.Count == 0)
+            throw new ArgumentException("Domain batch cannot be empty.", nameof(domains));
+
+        Type runtimeType = domains[0].GetType();
+        var schema = GetOrCompileSchema(runtimeType);
+        var pooledExtractor = coalesceNullStringsToEmpty
+            ? schema.PooledRowExtractorCoalescedStrings
+            : schema.PooledRowExtractor;
+
+        int rowCount = domains.Count;
+        int colCount = schema.ColumnNames.Length;
+        var rowArrayBuffer = ArrayPool<object?[]>.Shared.Rent(rowCount);
+        int rentedRows = 0;
+
+        try
+        {
+            for (int i = 0; i < rowCount; i++)
+            {
+                var row = ArrayPool<object?>.Shared.Rent(colCount);
+                rowArrayBuffer[i] = row;
+                rentedRows++;
+                pooledExtractor(domains[i], row);
+            }
+
+            if (!pruneAllDefaultColumns || isUseDefaultWhenNull)
+            {
+                return new PooledBulkBatch(schema.TableName, schema.ColumnNames, schema.PrimaryKeyColumns, rowArrayBuffer, rowCount);
+            }
+
+            var activeIndices = new List<int>(colCount);
+            for (int c = 0; c < colCount; c++)
+            {
+                Type colType = schema.ColumnTypes[c];
+                bool anyNonDefault = false;
+                for (int r = 0; r < rowCount; r++)
+                {
+                    object? val = rowArrayBuffer[r][c];
+                    if (val != null && !IsDefaultValue(val, colType))
+                    {
+                        anyNonDefault = true;
+                        break;
+                    }
+                }
+                if (anyNonDefault)
+                {
+                    activeIndices.Add(c);
+                }
+            }
+
+            if (activeIndices.Count == colCount || activeIndices.Count == 0)
+            {
+                return new PooledBulkBatch(schema.TableName, schema.ColumnNames, schema.PrimaryKeyColumns, rowArrayBuffer, rowCount);
+            }
+
+            int activeCount = activeIndices.Count;
+            var prunedCols = new string[activeCount];
+            for (int k = 0; k < activeCount; k++)
+            {
+                prunedCols[k] = schema.ColumnNames[activeIndices[k]];
+            }
+
+            for (int r = 0; r < rowCount; r++)
+            {
+                var row = rowArrayBuffer[r];
+                for (int k = 0; k < activeCount; k++)
+                {
+                    int srcIdx = activeIndices[k];
+                    if (k != srcIdx)
+                        row[k] = row[srcIdx];
+                }
+                Array.Clear(row, activeCount, colCount - activeCount);
+            }
+
+            return new PooledBulkBatch(schema.TableName, prunedCols, schema.PrimaryKeyColumns, rowArrayBuffer, rowCount);
+        }
+        catch
+        {
+            for (int i = 0; i < rentedRows; i++)
+            {
+                if (rowArrayBuffer[i] != null)
+                {
+                    ArrayPool<object?>.Shared.Return(rowArrayBuffer[i], clearArray: true);
+                    rowArrayBuffer[i] = null!;
+                }
+            }
+            ArrayPool<object?[]>.Shared.Return(rowArrayBuffer, clearArray: true);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Extracts table name, column names, and exact-length row arrays from a domain batch using cached IL Emit delegates.
     /// When <paramref name="isUseDefaultWhenNull"/> is false and <paramref name="pruneAllDefaultColumns"/> is true,
-    /// columns that are null/default across EVERY row in the batch are omitted so DB column DEFAULTs apply.
+    /// intermediate scan buffers are rented from <see cref="ArrayPool{T}.Shared"/> and columns that are null/default across
+    /// EVERY row in the batch are omitted so DB column DEFAULTs apply.
     /// </summary>
     public static (string TableName, string[] ColumnNames, object?[][] Rows) Extract<T>(
         IReadOnlyList<T> domains,
@@ -52,70 +232,106 @@ public static class BulkDomainRowExtractor
 
         Type runtimeType = domains[0].GetType();
         var schema = GetOrCompileSchema(runtimeType);
-        var extractor = coalesceNullStringsToEmpty
-            ? schema.RowExtractorCoalescedStrings
-            : schema.RowExtractor;
 
         int rowCount = domains.Count;
         int colCount = schema.ColumnNames.Length;
-        var fullRows = new object?[rowCount][];
-
-        for (int i = 0; i < rowCount; i++)
-        {
-            fullRows[i] = extractor(domains[i]);
-        }
 
         if (!pruneAllDefaultColumns || isUseDefaultWhenNull)
         {
+            var extractor = coalesceNullStringsToEmpty
+                ? schema.RowExtractorCoalescedStrings
+                : schema.RowExtractor;
+
+            var fullRows = new object?[rowCount][];
+            for (int i = 0; i < rowCount; i++)
+            {
+                fullRows[i] = extractor(domains[i]);
+            }
             return (schema.TableName, schema.ColumnNames, fullRows);
         }
 
-        // Identify columns that have at least one non-null/non-default value in the batch
-        var activeIndices = new List<int>(colCount);
-        for (int c = 0; c < colCount; c++)
+        // Pooled intermediate scan prevents double exact-array allocation when pruning removes columns
+        var pooledExtractor = coalesceNullStringsToEmpty
+            ? schema.PooledRowExtractorCoalescedStrings
+            : schema.PooledRowExtractor;
+
+        var tempRows = ArrayPool<object?[]>.Shared.Rent(rowCount);
+        int rentedRows = 0;
+        try
         {
-            Type colType = schema.ColumnTypes[c];
-            bool anyNonDefault = false;
-            for (int r = 0; r < rowCount; r++)
+            for (int i = 0; i < rowCount; i++)
             {
-                object? val = fullRows[r][c];
-                if (val != null && !IsDefaultValue(val, colType))
+                var row = ArrayPool<object?>.Shared.Rent(colCount);
+                tempRows[i] = row;
+                rentedRows++;
+                pooledExtractor(domains[i], row);
+            }
+
+            var activeIndices = new List<int>(colCount);
+            for (int c = 0; c < colCount; c++)
+            {
+                Type colType = schema.ColumnTypes[c];
+                bool anyNonDefault = false;
+                for (int r = 0; r < rowCount; r++)
                 {
-                    anyNonDefault = true;
-                    break;
+                    object? val = tempRows[r][c];
+                    if (val != null && !IsDefaultValue(val, colType))
+                    {
+                        anyNonDefault = true;
+                        break;
+                    }
+                }
+                if (anyNonDefault)
+                {
+                    activeIndices.Add(c);
                 }
             }
-            if (anyNonDefault)
+
+            if (activeIndices.Count == colCount || activeIndices.Count == 0)
             {
-                activeIndices.Add(c);
+                var unprunedRows = new object?[rowCount][];
+                for (int r = 0; r < rowCount; r++)
+                {
+                    var dst = new object?[colCount];
+                    Array.Copy(tempRows[r], 0, dst, 0, colCount);
+                    unprunedRows[r] = dst;
+                }
+                return (schema.TableName, schema.ColumnNames, unprunedRows);
             }
-        }
 
-        if (activeIndices.Count == colCount || activeIndices.Count == 0)
-        {
-            return (schema.TableName, schema.ColumnNames, fullRows);
-        }
-
-        int activeCount = activeIndices.Count;
-        var prunedCols = new string[activeCount];
-        for (int k = 0; k < activeCount; k++)
-        {
-            prunedCols[k] = schema.ColumnNames[activeIndices[k]];
-        }
-
-        var prunedRows = new object?[rowCount][];
-        for (int r = 0; r < rowCount; r++)
-        {
-            var src = fullRows[r];
-            var dst = new object?[activeCount];
+            int activeCount = activeIndices.Count;
+            var prunedCols = new string[activeCount];
             for (int k = 0; k < activeCount; k++)
             {
-                dst[k] = src[activeIndices[k]];
+                prunedCols[k] = schema.ColumnNames[activeIndices[k]];
             }
-            prunedRows[r] = dst;
-        }
 
-        return (schema.TableName, prunedCols, prunedRows);
+            var prunedRows = new object?[rowCount][];
+            for (int r = 0; r < rowCount; r++)
+            {
+                var src = tempRows[r];
+                var dst = new object?[activeCount];
+                for (int k = 0; k < activeCount; k++)
+                {
+                    dst[k] = src[activeIndices[k]];
+                }
+                prunedRows[r] = dst;
+            }
+
+            return (schema.TableName, prunedCols, prunedRows);
+        }
+        finally
+        {
+            for (int i = 0; i < rentedRows; i++)
+            {
+                if (tempRows[i] != null)
+                {
+                    ArrayPool<object?>.Shared.Return(tempRows[i], clearArray: true);
+                    tempRows[i] = null!;
+                }
+            }
+            ArrayPool<object?[]>.Shared.Return(tempRows, clearArray: true);
+        }
     }
 
     /// <summary>
@@ -154,8 +370,18 @@ public static class BulkDomainRowExtractor
 
         var rawExtractor = EmitRowExtractor(type, mappedMembers, coalesceNullStrings: false);
         var coalescedExtractor = EmitRowExtractor(type, mappedMembers, coalesceNullStrings: true);
+        var pooledRawExtractor = EmitPooledRowExtractor(type, mappedMembers, coalesceNullStrings: false);
+        var pooledCoalescedExtractor = EmitPooledRowExtractor(type, mappedMembers, coalesceNullStrings: true);
 
-        return new CompiledBulkSchema(tableName, columnNames, pkColumns.ToArray(), columnTypes, rawExtractor, coalescedExtractor);
+        return new CompiledBulkSchema(
+            tableName,
+            columnNames,
+            pkColumns.ToArray(),
+            columnTypes,
+            rawExtractor,
+            coalescedExtractor,
+            pooledRawExtractor,
+            pooledCoalescedExtractor);
     }
 
     private static string ResolveTableName(Type type)
@@ -315,6 +541,87 @@ public static class BulkDomainRowExtractor
         il.Emit(OpCodes.Ret);
 
         return (Func<object, object?[]>)dm.CreateDelegate(typeof(Func<object, object?[]>));
+    }
+
+    private static Action<object, object?[]> EmitPooledRowExtractor(
+        Type type,
+        List<(string ColumnName, MemberInfo Member, Type MemberType, bool IsPk)> mappedMembers,
+        bool coalesceNullStrings)
+    {
+        var dm = new DynamicMethod(
+            $"NpOnBulkPooledExtract_{(coalesceNullStrings ? "Coal_" : "")}{type.Name}_{Guid.NewGuid():N}",
+            typeof(void),
+            [typeof(object), typeof(object?[])],
+            type.Module,
+            skipVisibility: true);
+
+        ILGenerator il = dm.GetILGenerator();
+        LocalBuilder typedLocal = il.DeclareLocal(type);
+
+        // var typed = (T)obj;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Castclass, type);
+        il.Emit(OpCodes.Stloc, typedLocal);
+
+        for (int i = 0; i < mappedMembers.Count; i++)
+        {
+            var (_, member, memberType, _) = mappedMembers[i];
+
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldc_I4, i);
+            il.Emit(OpCodes.Ldloc, typedLocal);
+
+            if (member is PropertyInfo prop)
+            {
+                var getter = prop.GetGetMethod(nonPublic: true)
+                             ?? throw new InvalidOperationException($"Property {type.Name}.{prop.Name} has no getter.");
+                il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
+            }
+            else if (member is FieldInfo field)
+            {
+                il.Emit(OpCodes.Ldfld, field);
+            }
+
+            if (coalesceNullStrings && memberType == typeof(string))
+            {
+                il.Emit(OpCodes.Call, CoalesceStringMethod);
+            }
+            else if (memberType.IsEnum)
+            {
+                Type underlying = Enum.GetUnderlyingType(memberType);
+                il.Emit(OpCodes.Box, underlying);
+            }
+            else if (Nullable.GetUnderlyingType(memberType) is { IsEnum: true } nullableEnum)
+            {
+                LocalBuilder nullEnumLocal = il.DeclareLocal(memberType);
+                Label isNullLabel = il.DefineLabel();
+                Label doneLabel = il.DefineLabel();
+
+                il.Emit(OpCodes.Stloc, nullEnumLocal);
+                il.Emit(OpCodes.Ldloca, nullEnumLocal);
+                il.Emit(OpCodes.Call, memberType.GetProperty("HasValue")!.GetGetMethod()!);
+                il.Emit(OpCodes.Brfalse_S, isNullLabel);
+
+                il.Emit(OpCodes.Ldloca, nullEnumLocal);
+                il.Emit(OpCodes.Call, memberType.GetProperty("Value")!.GetGetMethod()!);
+                il.Emit(OpCodes.Box, Enum.GetUnderlyingType(nullableEnum));
+                il.Emit(OpCodes.Br_S, doneLabel);
+
+                il.MarkLabel(isNullLabel);
+                il.Emit(OpCodes.Ldnull);
+
+                il.MarkLabel(doneLabel);
+            }
+            else if (memberType.IsValueType)
+            {
+                il.Emit(OpCodes.Box, memberType);
+            }
+
+            il.Emit(OpCodes.Stelem_Ref);
+        }
+
+        il.Emit(OpCodes.Ret);
+        return (Action<object, object?[]>)dm.CreateDelegate(typeof(Action<object, object?[]>));
     }
 
     private static bool IsDefaultValue(object value, Type memberType)

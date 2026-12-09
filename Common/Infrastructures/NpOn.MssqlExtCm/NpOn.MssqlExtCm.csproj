@@ -10,10 +10,6 @@
     <ItemGroup>
       <PackageReference Include="Grpc.Net.ClientFactory"/>
       <PackageReference Include="Microsoft.Data.SqlClient"/>
-      <PackageReference Include="SqlConnection">
-        <PrivateAssets>all</PrivateAssets>
-        <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-      </PackageReference>
     </ItemGroup>
 
     <ItemGroup>

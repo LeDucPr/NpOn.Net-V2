@@ -1,5 +1,6 @@
 using Common.Extensions.NpOn.BaseDbFactory.Bulk;
 using Common.Extensions.NpOn.BaseDbFactory.Generics;
+using Common.Extensions.NpOn.BaseDbFactory.Saga;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.CommonEnums;
@@ -16,8 +17,19 @@ using NpgsqlTypes;
 
 namespace Common.Infrastructures.DbFactories.NpOn.YugaByteFactory;
 
-public class YugaByteFactoryWrapper : BaseDbFactoryWrapper, IYugaByteFactoryWrapper, IActionGenerator
+public class YugaByteFactoryWrapper : BaseDbFactoryWrapper, IYugaByteFactoryWrapper, IActionGenerator, ISagaMergeCapableWrapper
 {
+    public SagaEngineCapabilities SagaCapabilities { get; } = new()
+    {
+        Engine = EDb.YugaBytePg,
+        SupportsAcidOcc = true,
+        SupportsReturningDelta = true,
+        SupportsMultiDocAcidTransactions = true,
+        SupportsAdvisoryLocks = true,
+        SupportsTransactionalOutbox = true,
+        MergeSemantics = ESagaMergeSemantics.AtomicUpsertReturning,
+        DiagnosticReason = "YugaByteDB YSQL inherits PostgreSQL wire ACID/RETURNING semantics and translates Raft SQLSTATE 40001/40P01 serialization conflicts for OCC retry."
+    };
     public YugaByteFactoryWrapper(
         string openConnectString, IObjectPoolStore? poolStore = null, int connectionNumber = 1, bool isUseCaching = true)
     {
@@ -203,7 +215,7 @@ public class YugaByteFactoryWrapper : BaseDbFactoryWrapper, IYugaByteFactoryWrap
         if (list.Count == 0)
             return null;
 
-        var (tableName, columnNames, rows) = BulkDomainRowExtractor.Extract(
+        using var batch = BulkDomainRowExtractor.ExtractPooled(
             list,
             isUseDefaultWhenNull: isUseDefaultWhenNull,
             coalesceNullStringsToEmpty: false,
@@ -213,7 +225,7 @@ public class YugaByteFactoryWrapper : BaseDbFactoryWrapper, IYugaByteFactoryWrap
         {
             if (connection.Driver is YugaByteDriver ybDriver)
             {
-                return await ybDriver.BinaryCopyAsync(tableName, columnNames, rows).ConfigureAwait(false);
+                return await ybDriver.BinaryCopyAsync(batch.TableName, batch.ColumnNames, batch.Rows).ConfigureAwait(false);
             }
             throw new InvalidOperationException("Connection is not a valid YugaByteDB connection.");
         });
@@ -226,7 +238,7 @@ public class YugaByteFactoryWrapper : BaseDbFactoryWrapper, IYugaByteFactoryWrap
         if (list.Count == 0)
             return null;
 
-        var (tableName, columnNames, pkColumns, rows) = BulkDomainRowExtractor.ExtractWithKeys(
+        using var batch = BulkDomainRowExtractor.ExtractWithKeysPooled(
             list,
             isUseDefaultWhenNull: isUseDefaultWhenNull,
             coalesceNullStringsToEmpty: false,
@@ -236,9 +248,99 @@ public class YugaByteFactoryWrapper : BaseDbFactoryWrapper, IYugaByteFactoryWrap
         {
             if (connection.Driver is YugaByteDriver ybDriver)
             {
-                return await ybDriver.BinaryMergeAsync(tableName, columnNames, pkColumns, rows).ConfigureAwait(false);
+                return await ybDriver.BinaryMergeAsync(batch.TableName, batch.ColumnNames, batch.PrimaryKeyColumns, batch.Rows).ConfigureAwait(false);
             }
             throw new InvalidOperationException("Connection is not a valid YugaByteDB connection.");
         });
     }
+
+    public async Task<INpOnWrapperResult?> BinaryCopy(
+        string tableName,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<object?[]> rows,
+        IReadOnlyList<NpgsqlDbType>? columnTypes = null,
+        CancellationToken cancellationToken = default)
+    {
+        return await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is YugaByteDriver ybDriver)
+            {
+                return await ybDriver.BinaryCopyAsync(tableName, columns, rows, columnTypes, cancellationToken).ConfigureAwait(false);
+            }
+            throw new InvalidOperationException("Connection is not a valid YugaByteDB connection.");
+        }, isReadOnlyOrIdempotent: false).ConfigureAwait(false);
+    }
+
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        var box = await ExecuteWithConnectionAsync(async connection =>
+        {
+            if (connection.Driver is YugaByteDriver ybDriver)
+            {
+                var res = await ybDriver.ExecuteInTransactionAsync(action, cancellationToken).ConfigureAwait(false);
+                return new ResultBox<TResult>(res);
+            }
+            throw new InvalidOperationException("Connection is not a valid YugaByteDB connection.");
+        }, isReadOnlyOrIdempotent: false).ConfigureAwait(false);
+
+        return box!.Value;
+    }
+
+    private sealed class ResultBox<T>(T value)
+    {
+        public T Value { get; } = value;
+    }
+
+    public static bool IsRaftSerializationConflict(Exception? ex) =>
+        PostgresSagaAdapterSupport.IsSerializationConflict(ex);
+
+    public static Exception TranslateConflictIfSerializationFailure(
+        Exception ex,
+        string entityTypeName,
+        string entityKey,
+        long expectedVersion)
+    {
+        if (IsRaftSerializationConflict(ex))
+        {
+            return new SagaAdapterConflictException(
+                entityTypeName,
+                entityKey,
+                expectedVersion,
+                innerException: ex);
+        }
+
+        return ex;
+    }
+
+    public Task<Dictionary<Guid, long>> ReadVersionsAsync(
+        string qualifiedTable,
+        string pkColumn,
+        IEnumerable<Guid> pkValues,
+        string versionColumn = "version_id",
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ReadVersionsAsync(this, qualifiedTable, pkColumn, pkValues, versionColumn, cancellationToken);
+
+    public Task<long?> ReadVersionAsync(
+        string qualifiedTable,
+        string pkColumn,
+        object pkValue,
+        string versionColumn = "version_id",
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ReadVersionAsync(this, qualifiedTable, pkColumn, pkValue, versionColumn, cancellationToken);
+
+    public IBaseNpOnDbCommand? BuildLockCommand(string lockKey) =>
+        PostgresSagaAdapterSupport.BuildLockCommand(EDb.YugaBytePg, lockKey);
+
+    public Task<SagaMergeBatchResult> ExecuteSagaMergeAsync(
+        SagaMergeExecutionRequest request,
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ExecuteSagaMergeAsync(this, EDb.YugaBytePg, request, cancellationToken);
+
+    public Task<int> ExecuteSagaOutboxOnlyAsync(
+        IReadOnlyList<SagaOutboxExplicitItem> outboxItems,
+        IReadOnlyList<string>? lockKeys = null,
+        CancellationToken cancellationToken = default) =>
+        PostgresSagaAdapterSupport.ExecuteOutboxOnlyAsync(this, EDb.YugaBytePg, outboxItems, lockKeys, cancellationToken);
 }

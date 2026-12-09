@@ -4,11 +4,15 @@ using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.ICommonDb.Connections;
 using Common.Infrastructures.NpOn.CassandraExtCm.Connections;
 using Common.Infrastructures.NpOn.ClickHouseExtCm.Connections;
+using Common.Infrastructures.NpOn.DuckDbExtCm.Connections;
 using Common.Infrastructures.NpOn.ElasticSearchExtCm.Connections;
 using Common.Infrastructures.NpOn.MongoDbExtCm.Connections;
 using Common.Infrastructures.NpOn.MssqlExtCm.Connections;
+using Common.Infrastructures.NpOn.MySqlExtCm.Connections;
 using Common.Infrastructures.NpOn.PostgresExtCm.Connections;
 using Common.Infrastructures.NpOn.RedisExtCm.Connections;
+using Common.Infrastructures.NpOn.SqliteExtCm.Connections;
+using Common.Infrastructures.NpOn.YugaByteExtCm.Connections;
 
 namespace Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
 
@@ -31,11 +35,15 @@ public class GenericDbDriverFactory : BaseDbDriverFactory
         {
             EDb.Cassandra or EDb.ScyllaDb => CreateCassandraConnection(Option),
             EDb.Postgres => CreatePostgresConnection(Option),
+            EDb.YugaBytePg => CreateYugaByteConnection(Option),
             EDb.MongoDb => CreateMongoDbConnection(Option),
             EDb.Mssql => CreateMssqlDbConnection(Option),
+            EDb.MySql => CreateMySqlConnection(Option),
             EDb.Redis => CreateRedisDbConnection(Option),
             EDb.ClickHouse => CreateClickHouseDbConnection(Option),
             EDb.ElasticSearch => CreateElasticSearchConnection(Option),
+            EDb.DuckDb => CreateDuckDbConnection(Option),
+            EDb.Sqlite => CreateSqliteConnection(Option),
             _ => throw new NotSupportedException($"The database type '{DbType}' is not supported.")
         };
     }
@@ -236,4 +244,72 @@ public class GenericDbDriverFactory : BaseDbDriverFactory
     }
 
     #endregion ElasticSearch
+
+
+    #region YugaBytePg
+
+    private NpOnDbConnection CreateYugaByteConnection(INpOnConnectOption option)
+    {
+        if (option is not YugaByteConnectOption ybOptions)
+        {
+            throw new ArgumentException("Invalid options for YugaBytePg. Expected YugaByteConnectOption.",
+                nameof(option));
+        }
+
+        INpOnDbDriver driver = new YugaByteDriver(ybOptions, ybOptions.PoolStore);
+        return new NpOnDbConnection<YugaByteDriver>(driver);
+    }
+
+    #endregion YugaBytePg
+
+
+    #region MySql
+
+    private NpOnDbConnection CreateMySqlConnection(INpOnConnectOption option)
+    {
+        if (option is not MySqlConnectOption mysqlOptions)
+        {
+            throw new ArgumentException("Invalid options for MySql. Expected MySqlConnectOption.",
+                nameof(option));
+        }
+
+        INpOnDbDriver driver = new MySqlDriver(mysqlOptions, mysqlOptions.PoolStore);
+        return new NpOnDbConnection<MySqlDriver>(driver);
+    }
+
+    #endregion MySql
+
+
+    #region DuckDb
+
+    private NpOnDbConnection CreateDuckDbConnection(INpOnConnectOption option)
+    {
+        if (option is not DuckDbConnectOptions duckOptions)
+        {
+            throw new ArgumentException("Invalid options for DuckDb. Expected DuckDbConnectOptions.",
+                nameof(option));
+        }
+
+        INpOnDbDriver driver = new DuckDbDriver(duckOptions);
+        return new NpOnDbConnection<DuckDbDriver>(driver);
+    }
+
+    #endregion DuckDb
+
+
+    #region Sqlite
+
+    private NpOnDbConnection CreateSqliteConnection(INpOnConnectOption option)
+    {
+        if (option is not SqliteConnectOptions sqliteOptions)
+        {
+            throw new ArgumentException("Invalid options for Sqlite. Expected SqliteConnectOptions.",
+                nameof(option));
+        }
+
+        INpOnDbDriver driver = new SqliteDriver(sqliteOptions);
+        return new NpOnDbConnection<SqliteDriver>(driver);
+    }
+
+    #endregion Sqlite
 }

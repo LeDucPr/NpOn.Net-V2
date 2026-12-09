@@ -33,6 +33,7 @@
         <PackageReference Include="NpOn.HandleFlow"/>
         <PackageReference Include="NpOn.KafkaExtCm"/>
         <PackageReference Include="NpOn.RabbitMqExtMs"/>
+        <PackageReference Include="NpOn.Saga"/>
         <PackageReference Include="NpOn.Tracker2WayService"/>
     </ItemGroup>
 

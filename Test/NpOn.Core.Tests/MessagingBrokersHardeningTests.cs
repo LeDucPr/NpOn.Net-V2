@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
@@ -18,10 +20,13 @@ using Common.Infrastructures.NpOn.ZeroMqExtCm.Connections;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.Results;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.TwoWay;
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging.Abstractions;
 using ProtoBuf;
+using RabbitMQ.Client;
 
 namespace NpOn.Core.Tests;
 
+[Collection("DriverGcBenchmarks")]
 public class MessagingBrokersHardeningTests
 {
     #region Test Models & Helpers
@@ -245,6 +250,347 @@ public class MessagingBrokersHardeningTests
         Assert.Equal(TimeSpan.FromMilliseconds(5000), RabbitMqConsumer<TestBrokerMessage>.ComputeRetryBackoff(10));
     }
 
+    [Fact]
+    public async Task RabbitMqConnection_Constructor_WithUnreachableBroker_ShouldNotBlockAndBoundsEnsureConnected()
+    {
+        var ctorSw = Stopwatch.StartNew();
+        await using var conn = new RabbitMqConnection("amqp://guest:guest@127.0.0.1:59994/", "npon.resilience.test");
+        ctorSw.Stop();
+
+        Assert.True(ctorSw.ElapsedMilliseconds < 1000,
+            $"Constructor blocked for {ctorSw.ElapsedMilliseconds}ms; expected non-blocking startup.");
+        Assert.False(conn.IsConnected);
+
+        var connectSw = Stopwatch.StartNew();
+        bool connected = await conn.EnsureConnectedAsync();
+        connectSw.Stop();
+
+        Assert.False(connected);
+        Assert.True(connectSw.ElapsedMilliseconds < 4000,
+            $"EnsureConnectedAsync took {connectSw.ElapsedMilliseconds}ms; expected bounded 1500ms connect + 500ms abort.");
+    }
+
+    [Fact]
+    public async Task RabbitMqConnection_DisposeAndDisposeAsync_ShouldBeIdempotentAndThrowOnRent()
+    {
+        var conn = new RabbitMqConnection("amqp://guest:guest@127.0.0.1:59994/", "npon.resilience.test");
+
+        var sw = Stopwatch.StartNew();
+        await conn.DisposeAsync();
+        await conn.DisposeAsync();
+        conn.Dispose();
+        sw.Stop();
+
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"DisposeAsync took {sw.ElapsedMilliseconds}ms.");
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => conn.RentPublishChannelAsync());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => conn.CreateConsumerChannelAsync());
+    }
+
+    [Fact]
+    public async Task RabbitMqConnection_PublishChannelPool_ConcurrentReturn_ShouldNeverExceedMaxPoolSize()
+    {
+        await using var conn = new RabbitMqConnection("amqp://guest:guest@127.0.0.1:59994/", "npon.pool.test");
+        int capacity = RabbitMqConnection.PublishChannelPoolCapacity;
+        int totalChannels = capacity + 12;
+
+        var channels = new IChannel[totalChannels];
+        var states = new MockPoolChannelProxy[totalChannels];
+        for (int i = 0; i < totalChannels; i++)
+        {
+            channels[i] = DispatchProxy.Create<IChannel, MockPoolChannelProxy>();
+            states[i] = (MockPoolChannelProxy)(object)channels[i];
+        }
+
+        await Parallel.ForEachAsync(channels, async (ch, _) =>
+        {
+            await conn.ReturnPublishChannelAsync(ch);
+        });
+
+        Assert.Equal(capacity, conn.PooledChannelCount);
+        int abortedOrDisposed = states.Count(s => s.AbortedCount > 0 || s.DisposedCount > 0);
+        Assert.Equal(totalChannels - capacity, abortedOrDisposed);
+    }
+
+    [Fact]
+    public async Task RabbitMqConsumer_Constructor_DoesNotStartConsumeUntilStartAsync()
+    {
+        var channelProxy = DispatchProxy.Create<IChannel, MockPoolChannelProxy>();
+        var channelState = (MockPoolChannelProxy)(object)channelProxy;
+        var conn = new MockLifecycleRabbitConnection(channelProxy);
+
+        await using var consumer = new MockLifecycleConsumer(conn);
+        Assert.Equal(0, channelState.ConsumeCount);
+
+        await consumer.StartAsync();
+        Assert.Equal(1, channelState.ConsumeCount);
+
+        await consumer.StopAsync();
+        Assert.True(channelState.AbortedCount >= 1 || channelState.DisposedCount >= 1);
+    }
+
+    [Fact]
+    public async Task RabbitMqConnection_PublishChannelPool_ConcurrentReturnAndDispose_ShouldNeverLeakChannels()
+    {
+        const int iterations = 300;
+        const int channelsPerIteration = 8;
+
+        for (int iter = 0; iter < iterations; iter++)
+        {
+            var conn = new RabbitMqConnection("amqp://guest:guest@127.0.0.1:59994/", "npon.pool.race");
+            var channels = new IChannel[channelsPerIteration];
+            var states = new MockPoolChannelProxy[channelsPerIteration];
+            for (int i = 0; i < channelsPerIteration; i++)
+            {
+                channels[i] = DispatchProxy.Create<IChannel, MockPoolChannelProxy>();
+                states[i] = (MockPoolChannelProxy)(object)channels[i];
+            }
+
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tasks = new List<Task>(channelsPerIteration + 1);
+
+            for (int i = 0; i < channelsPerIteration; i++)
+            {
+                int idx = i;
+                tasks.Add(Task.Run(async () =>
+                {
+                    await gate.Task.ConfigureAwait(false);
+                    if (idx % 2 == 0)
+                    {
+                        await conn.ReturnPublishChannelAsync(channels[idx]).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        conn.ReturnPublishChannel(channels[idx]);
+                    }
+                }));
+            }
+
+            tasks.Add(Task.Run(async () =>
+            {
+                await gate.Task.ConfigureAwait(false);
+                await conn.DisposeAsync().ConfigureAwait(false);
+            }));
+
+            gate.SetResult();
+            await Task.WhenAll(tasks);
+
+            Assert.Equal(0, conn.PooledChannelCount);
+
+            var waitSw = Stopwatch.StartNew();
+            while (waitSw.ElapsedMilliseconds < 500 &&
+                   states.Any(s => Volatile.Read(ref s.AbortedCount) == 0 && Volatile.Read(ref s.DisposedCount) == 0))
+            {
+                await Task.Delay(5);
+            }
+
+            int leaked = states.Count(s => Volatile.Read(ref s.AbortedCount) == 0 && Volatile.Read(ref s.DisposedCount) == 0);
+            Assert.True(leaked == 0, $"Iteration {iter}: leaked {leaked} open channel(s); PooledChannelCount={conn.PooledChannelCount}");
+        }
+    }
+
+    [Fact]
+    public async Task RabbitMqConnection_ImmediateEnsureConnectedAfterCtor_ShouldCoalesceWithWarmUpUnder2000ms()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        int unobservedCount = 0;
+        EventHandler<UnobservedTaskExceptionEventArgs> unobservedHandler = (_, args) =>
+        {
+            Interlocked.Increment(ref unobservedCount);
+            args.SetObserved();
+        };
+        TaskScheduler.UnobservedTaskException += unobservedHandler;
+
+        try
+        {
+            int unreachablePort = GetFreeTcpPort();
+            await using var conn = new RabbitMqConnection($"amqp://guest:guest@127.0.0.1:{unreachablePort}/", "npon.coalesce.test");
+
+            var sw = Stopwatch.StartNew();
+            bool connected = await conn.EnsureConnectedAsync();
+            sw.Stop();
+
+            Assert.False(connected);
+            Assert.True(sw.ElapsedMilliseconds <= 2000,
+                $"Immediate EnsureConnectedAsync took {sw.ElapsedMilliseconds}ms; expected coalesced single attempt <= 2000ms.");
+
+            // Subsequent EnsureConnectedAsync after coalesced attempt completes performs a fresh attempt cleanly.
+            bool retryConnected = await conn.EnsureConnectedAsync();
+            Assert.False(retryConnected);
+
+            // Caller CancellationToken is respected via WaitAsync without cancelling the underlying shared warm-up.
+            using var cancelCts = new CancellationTokenSource(50);
+            var cancelSw = Stopwatch.StartNew();
+            bool canceledConnect = await conn.EnsureConnectedAsync(cancelCts.Token);
+            cancelSw.Stop();
+            Assert.False(canceledConnect);
+            Assert.True(cancelSw.ElapsedMilliseconds < 500,
+                $"Canceled EnsureConnectedAsync took {cancelSw.ElapsedMilliseconds}ms.");
+
+            await conn.DisposeAsync();
+            await Task.Delay(100);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.Equal(0, unobservedCount);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= unobservedHandler;
+        }
+    }
+
+    [Fact]
+    public async Task RabbitMqConsumer_StartAsync_UnreachableOrSubscribeFailure_ShouldAvoidRedundantConnectsAndAbortLeakedChannel()
+    {
+        // Part A: Spy connection returning false from EnsureConnectedAsync must NOT proceed to AddDefaultQueue
+        var spyConn = new SpyFailingRabbitMqConnection();
+        await using (var spyConsumer = new MockLifecycleConsumer(spyConn))
+        {
+            await spyConsumer.StartAsync();
+            Assert.True(spyConn.EnsureConnectedCalls >= 1);
+            Assert.Equal(0, spyConn.AddDefaultQueueCalls);
+            Assert.Equal(0, spyConn.CreateConsumerChannelCalls);
+            await spyConsumer.StopAsync();
+        }
+
+        // Part B: Real unreachable RabbitMqConnection + immediate consumer.StartAsync completes in <= 2000ms (single connect attempt)
+        int unreachablePort = GetFreeTcpPort();
+        await using (var realConn = new RabbitMqConnection($"amqp://guest:guest@127.0.0.1:{unreachablePort}/", "npon.consumer.timing"))
+        await using (var realConsumer = new MockLifecycleConsumer(realConn))
+        {
+            var sw = Stopwatch.StartNew();
+            await realConsumer.StartAsync();
+            sw.Stop();
+
+            Assert.False(realConn.IsConnected);
+            Assert.True(sw.ElapsedMilliseconds <= 2000,
+                $"Consumer StartAsync against unreachable broker took {sw.ElapsedMilliseconds}ms; expected <= 2000ms.");
+            await realConsumer.StopAsync();
+        }
+
+        // Part C: Failure during BasicConsumeAsync must abort/dispose the newly created consumer channel
+        var failingChannelProxy = DispatchProxy.Create<IChannel, MockPoolChannelProxy>();
+        var failingChannelState = (MockPoolChannelProxy)(object)failingChannelProxy;
+        failingChannelState.ThrowOnBasicConsume = true;
+
+        var lifecycleConn = new MockLifecycleRabbitConnection(failingChannelProxy);
+        await using (var failingConsumer = new MockLifecycleConsumer(lifecycleConn))
+        {
+            await failingConsumer.StartAsync();
+            Assert.True(failingChannelState.AbortedCount >= 1 || failingChannelState.DisposedCount >= 1,
+                "Consumer channel opened before BasicConsumeAsync failure must be aborted/disposed.");
+            await failingConsumer.StopAsync();
+        }
+    }
+
+    public class MockPoolChannelProxy : DispatchProxy
+    {
+        public int ConsumeCount;
+        public int AbortedCount;
+        public int DisposedCount;
+        public bool Open { get; set; } = true;
+        public bool ThrowOnBasicConsume { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod == null) return null;
+            switch (targetMethod.Name)
+            {
+                case "get_IsOpen":
+                    return Open;
+                case "AbortAsync":
+                    Interlocked.Increment(ref AbortedCount);
+                    return Task.CompletedTask;
+                case "DisposeAsync":
+                    Interlocked.Increment(ref DisposedCount);
+                    return ValueTask.CompletedTask;
+                case "BasicQosAsync":
+                    return Task.CompletedTask;
+                case "BasicConsumeAsync":
+                    if (ThrowOnBasicConsume)
+                        return Task.FromException<string>(new InvalidOperationException("Simulated BasicConsume failure."));
+                    int c = Interlocked.Increment(ref ConsumeCount);
+                    return Task.FromResult($"tag-{c}");
+                case "add_ChannelShutdownAsync":
+                case "remove_ChannelShutdownAsync":
+                    return null;
+                default:
+                    if (targetMethod.ReturnType == typeof(Task))
+                        return Task.CompletedTask;
+                    if (targetMethod.ReturnType == typeof(ValueTask))
+                        return ValueTask.CompletedTask;
+                    return targetMethod.ReturnType.IsValueType
+                        ? Activator.CreateInstance(targetMethod.ReturnType)
+                        : null;
+            }
+        }
+    }
+
+    private sealed class SpyFailingRabbitMqConnection : IRabbitMqConnection
+    {
+        public int EnsureConnectedCalls;
+        public int AddDefaultQueueCalls;
+        public int CreateConsumerChannelCalls;
+
+        public IChannel Channel => null!;
+        public string RoutingKey => "spy.rk";
+        public string ExchangeName => "spy.ex";
+        public bool IsConnected => false;
+        public event Func<Task>? ReconnectedAsync { add { } remove { } }
+
+        public Task<bool> EnsureConnectedAsync() => EnsureConnectedAsync(CancellationToken.None);
+
+        public Task<bool> EnsureConnectedAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref EnsureConnectedCalls);
+            return Task.FromResult(false);
+        }
+
+        public Task<IChannel> CreateConsumerChannelAsync(ushort consumerDispatchConcurrency = 1,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref CreateConsumerChannelCalls);
+            return Task.FromResult<IChannel>(null!);
+        }
+
+        public Task<string> AddDefaultQueue(string exchangeName, string queueName,
+            bool isCreateNewExchangeWhenExisted = false, bool isCreateNewQueueWhenExisted = false,
+            string? topicRoutingKey = null, ERabbitMqExchangeType exchangeType = ERabbitMqExchangeType.Direct)
+        {
+            Interlocked.Increment(ref AddDefaultQueueCalls);
+            return Task.FromResult($"{exchangeName}.{queueName}");
+        }
+
+        public Task AddQueue(RabbitMqQueueProperty property, bool isCreateNewExchangeWhenExisted = false,
+            bool isCreateNewQueueWhenExisted = false) => Task.CompletedTask;
+    }
+
+    private sealed class MockLifecycleRabbitConnection(IChannel channel) : IRabbitMqConnection
+    {
+        public IChannel Channel => channel;
+        public string RoutingKey => "test.rk";
+        public string ExchangeName => "test.ex";
+        public bool IsConnected => channel.IsOpen;
+        public event Func<Task>? ReconnectedAsync { add { } remove { } }
+
+        public Task<string> AddDefaultQueue(string exchangeName, string queueName,
+            bool isCreateNewExchangeWhenExisted = false, bool isCreateNewQueueWhenExisted = false,
+            string? topicRoutingKey = null, ERabbitMqExchangeType exchangeType = ERabbitMqExchangeType.Direct)
+            => Task.FromResult($"{exchangeName}.{queueName}");
+
+        public Task AddQueue(RabbitMqQueueProperty property, bool isCreateNewExchangeWhenExisted = false,
+            bool isCreateNewQueueWhenExisted = false) => Task.CompletedTask;
+    }
+
+    private sealed class MockLifecycleConsumer(IRabbitMqConnection conn)
+        : RabbitMqConsumer<TestBrokerMessage>(conn, NullLogger<RabbitMqConsumer<TestBrokerMessage>>.Instance)
+    {
+        public override void AddHandler() => Handler = _ => Task.CompletedTask;
+    }
+
     #endregion
 
     #region 3. ZeroMQ Hardening Tests
@@ -394,6 +740,35 @@ public class MessagingBrokersHardeningTests
         var upperObj = JsonModeWithCache.FromJson<PingResponse>(upperWrapper.Payload!);
         Assert.Equal("NPON-V2", upperObj?.Reply);
         upperWrapper.Dispose();
+    }
+
+    [Fact]
+    public async Task SagaAuditChannel_Complete_SetsIsCompletedAndDrainsCleanly()
+    {
+        using var channel = new Common.Extensions.NpOn.Saga.SagaAuditChannel(capacity: 16);
+        Assert.False(channel.IsCompleted);
+
+        Assert.True(channel.TryWrite(new Common.Extensions.NpOn.Saga.SagaAuditBatch([
+            new Common.Extensions.NpOn.Saga.SagaEntityAudit
+            {
+                EntityTypeName = "orders",
+                CompositeKey = "k1",
+                OperationType = Common.Extensions.NpOn.CommonEnums.EMergeClassification.Inserted,
+                FromVersion = 0,
+                ToVersion = 1
+            }
+        ])));
+
+        channel.Complete();
+        Assert.True(channel.IsCompleted);
+        Assert.False(channel.TryWrite(new Common.Extensions.NpOn.Saga.SagaAuditBatch([])));
+
+        int drained = 0;
+        await foreach (var batch in channel.Reader.ReadAllAsync())
+        {
+            drained += batch.Audits.Count;
+        }
+        Assert.Equal(1, drained);
     }
 
     #endregion

@@ -642,9 +642,12 @@ public class PostgresResultSetWrapper : NpOnWrapperResult, INpOnTableWrapper, IF
 
         int fieldCount = reader.FieldCount;
 
-        // Permanent Schema Cache lookup by Column Names Fingerprint (0 reflection on hot-path)
+        // Permanent Schema Cache lookup by Column Names + CLR/DB Types Fingerprint (0 reflection on hot-path)
         var keyParts = new string[fieldCount];
-        for (int i = 0; i < fieldCount; i++) keyParts[i] = reader.GetName(i);
+        for (int i = 0; i < fieldCount; i++)
+        {
+            keyParts[i] = $"{reader.GetName(i)}:{reader.GetFieldType(i).FullName}:{reader.GetDataTypeName(i)}";
+        }
         var schemaKey = $"{fieldCount}:" + string.Join(";", keyParts);
 
         var cached = SchemaCache.GetOrAdd(schemaKey, _ =>

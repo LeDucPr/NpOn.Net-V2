@@ -24,7 +24,7 @@ public class CassandraMigration(
     private const int DefaultTransferPageSize = DataTransferOptions.DefaultPageSize;
     private const int MinimumRowCount = 0;
 
-    public async Task<CommonResponse> TransferTable()
+    public virtual async Task<CommonResponse> TransferTable()
     {
         return await CommonProcess(async response =>
         {
@@ -36,6 +36,7 @@ public class CassandraMigration(
             ];
 
             var orchestrator = new UniversalDataTransferOrchestrator();
+            long totalRowsWritten = MinimumRowCount;
 
             foreach (string tableName in tableNames)
             {
@@ -59,9 +60,12 @@ public class CassandraMigration(
 
                 if (!report.IsSuccess)
                 {
+                    response.TotalRow = (int)Math.Min(totalRowsWritten, int.MaxValue);
                     response.SetFail(report.ErrorMessage ?? $"Failed to transfer table '{safeTableName}'.");
                     return;
                 }
+
+                totalRowsWritten += report.TotalRowsWritten;
 
                 _logger.LogInformation(
                     "Sync Done {TableName} -- Read={TotalRowsRead}, Written={TotalRowsWritten}, Batches={TotalBatches}, ElapsedMs={ElapsedMs}",
@@ -72,6 +76,7 @@ public class CassandraMigration(
                     report.Elapsed.TotalMilliseconds);
             }
 
+            response.TotalRow = (int)Math.Min(totalRowsWritten, int.MaxValue);
             response.SetSuccess();
         });
     }

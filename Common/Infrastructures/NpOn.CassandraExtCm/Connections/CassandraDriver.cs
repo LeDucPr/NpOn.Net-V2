@@ -6,7 +6,9 @@ using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
+using Common.Extensions.NpOn.ICommonDb.Transactions;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
+using Common.Infrastructures.NpOn.CassandraExtCm.Cql;
 using Common.Infrastructures.NpOn.CassandraExtCm.Results;
 
 namespace Common.Infrastructures.NpOn.CassandraExtCm.Connections;
@@ -15,6 +17,7 @@ public class CassandraDriver : NpOnDbDriver
 {
     private ICluster? _cluster;
     private ISession? _session;
+    protected ISession? Session { get => _session; set => _session = value; }
     private readonly IObjectPool<CassandraResultSetWrapper>? _resultSetPool;
     public sealed override string Name { get; set; }
     public sealed override string Version { get; set; }
@@ -53,9 +56,36 @@ public class CassandraDriver : NpOnDbDriver
         if (_cluster == null)
         {
             var cassandraBuilder = Cluster.Builder();
+            int? resolvedPort = Option.Port;
             if (Option.ContactAddresses is { Length: > 0 })
             {
                 cassandraBuilder.AddContactPoints(Option.ContactAddresses);
+            }
+            else if (!string.IsNullOrWhiteSpace(Option.ConnectionString))
+            {
+                var hosts = new List<string>();
+                foreach (var token in Option.ConnectionString.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    int colonIdx = token.LastIndexOf(':');
+                    if (colonIdx > 0 && int.TryParse(token[(colonIdx + 1)..], out int parsedPort) && parsedPort > 0)
+                    {
+                        hosts.Add(token[..colonIdx]);
+                        resolvedPort ??= parsedPort;
+                    }
+                    else
+                    {
+                        hosts.Add(token);
+                    }
+                }
+                if (hosts.Count > 0)
+                {
+                    cassandraBuilder.AddContactPoints(hosts);
+                }
+            }
+
+            if (resolvedPort is > 0)
+            {
+                cassandraBuilder.WithPort(resolvedPort.Value);
             }
 
             _cluster = cassandraBuilder.Build();
@@ -161,6 +191,14 @@ public class CassandraDriver : NpOnDbDriver
                 statement = new SimpleStatement(execCommand.CommandText);
             }
 
+            if (command is CassandraCommand cassCmd)
+            {
+                if (cassCmd.ConsistencyLevel.HasValue)
+                    statement.SetConsistencyLevel(cassCmd.ConsistencyLevel.Value);
+                if (cassCmd.SerialConsistencyLevel.HasValue)
+                    statement.SetSerialConsistencyLevel(cassCmd.SerialConsistencyLevel.Value);
+            }
+
             RowSet rowSet = await _session.ExecuteAsync(statement).ConfigureAwait(false);
 
             HashSet<string>? primaryKeys = null;
@@ -183,24 +221,21 @@ public class CassandraDriver : NpOnDbDriver
 
             return new CassandraResultSetWrapper(rowSet, primaryKeys);
         }
-        catch (Cassandra.NoHostAvailableException ex)
+        catch (Cassandra.NoHostAvailableException)
         {
             // No Cassandra node is reachable
             throw; // System.Data.Common.DbException
-            // return CreateFailResult(ex);
         }
-        // TCP connection error to the cluster ???
-        catch ( /*Cassandra.*/ReadTimeoutException ex)
+        // TCP connection error to the cluster
+        catch (ReadTimeoutException ex)
         {
-            throw new ObjectDisposedException("");
-            // Read timeout (node did not respond in time) (pass)
+            return CreateFailResult(ex);
         }
-        catch ( /*Cassandra.*/WriteTimeoutException ex)
+        catch (WriteTimeoutException ex)
         {
-            throw new ObjectDisposedException("");
-            // Write timeout (pass)
+            return CreateFailResult(ex);
         }
-        catch (UnavailableException ex)
+        catch (UnavailableException)
         {
             throw; // Not enough replicas alive to execute the query
         }
@@ -208,15 +243,36 @@ public class CassandraDriver : NpOnDbDriver
         {
             throw; // Driver internal error (usually a bug or corrupted state)
         }
-        catch (Exception ex)
+        catch (ObjectDisposedException)
         {
             throw;
-            // return CreateFailResult(ex);
+        }
+        catch (InvalidOperationException) when (!IsValidSession)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return CreateFailResult(ex);
         }
         finally
         {
             ResetSessionTimeout();
         }
+    }
+
+    public override Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>> ExecuteWithTransaction(
+        IEnumerable<IBaseNpOnDbCommand> commands,
+        CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException(
+            "Cassandra/ScyllaDB does not support multi-partition ACID transactions; use single-partition Paxos LWT.");
+    }
+
+    protected override Task<INpOnDbTransaction> CreateTransaction(CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException(
+            "Cassandra/ScyllaDB does not support multi-partition ACID transactions; use single-partition Paxos LWT.");
     }
 
     private INpOnWrapperResult CreateFailResult(EDbError error)
@@ -362,9 +418,17 @@ public class CassandraDriver : NpOnDbDriver
             result.SetSuccess();
             return result;
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (InvalidOperationException) when (!IsValidSession)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            return new CassandraResultSetWrapper().SetFail(ex);
+            return CreateFailResult(ex);
         }
         finally
         {

@@ -226,9 +226,16 @@ public class DuckDbDriver : NpOnDbDriver
     /// Streams millions of rows/sec directly into DuckDB tables bypassing SQL parsing.
     /// Note: DuckDB Appender writes columns in table definition order.
     /// </summary>
+    public Task<INpOnWrapperResult> BulkInsertAsync(
+        string tableName,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default) =>
+        BulkInsertAsync(tableName, rows, columnCount: null, cancellationToken);
+
     public async Task<INpOnWrapperResult> BulkInsertAsync(
         string tableName,
         IReadOnlyList<object?[]> rows,
+        int? columnCount,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(tableName) || rows.Count == 0)
@@ -249,7 +256,8 @@ public class DuckDbDriver : NpOnDbDriver
                 cancellationToken.ThrowIfCancellationRequested();
                 var row = appender.CreateRow();
                 var values = rows[r];
-                for (int c = 0; c < values.Length; c++)
+                int colCount = columnCount.HasValue ? Math.Min(columnCount.Value, values.Length) : values.Length;
+                for (int c = 0; c < colCount; c++)
                 {
                     AppendTypedValue(row, values[c]);
                 }
@@ -284,9 +292,16 @@ public class DuckDbDriver : NpOnDbDriver
     /// High-throughput atomic DuckDB Native Bulk MERGE (UPSERT):
     /// Creates a TEMP staging table, streams rows via DuckDBAppender, and executes INSERT OR REPLACE INTO target.
     /// </summary>
+    public Task<INpOnWrapperResult> BulkMergeAsync(
+        string tableName,
+        IReadOnlyList<object?[]> rows,
+        CancellationToken cancellationToken = default) =>
+        BulkMergeAsync(tableName, rows, columnCount: null, cancellationToken);
+
     public async Task<INpOnWrapperResult> BulkMergeAsync(
         string tableName,
         IReadOnlyList<object?[]> rows,
+        int? columnCount,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(tableName) || rows.Count == 0)
@@ -315,7 +330,8 @@ public class DuckDbDriver : NpOnDbDriver
                     cancellationToken.ThrowIfCancellationRequested();
                     var row = appender.CreateRow();
                     var values = rows[r];
-                    for (int c = 0; c < values.Length; c++)
+                    int colCount = columnCount.HasValue ? Math.Min(columnCount.Value, values.Length) : values.Length;
+                    for (int c = 0; c < colCount; c++)
                     {
                         AppendTypedValue(row, values[c]);
                     }
@@ -359,6 +375,37 @@ public class DuckDbDriver : NpOnDbDriver
                 // Ignore temp cleanup errors
             }
             return CreateFailResult(ex);
+        }
+        finally
+        {
+            ResetSessionTimeout();
+        }
+    }
+
+    public async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<DuckDBConnection, DuckDBTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (!IsValidSession || Connection == null)
+        {
+            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            if (!IsValidSession || Connection == null)
+                throw new InvalidOperationException("DuckDB connection is not valid or closed.");
+        }
+
+        await using var tx = (DuckDBTransaction)await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await action(Connection, tx, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
         finally
         {

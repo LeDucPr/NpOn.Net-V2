@@ -31,6 +31,9 @@ public interface IDbDriverFactory
     /// <summary> Active pooling strategy for this factory. </summary>
     public EDbPoolStrategy PoolStrategy => GetDbType().GetPoolStrategy();
 
+    /// <summary> Indicates whether this factory has been disposed. </summary>
+    public bool IsDisposed => false;
+
     /// <summary> Maximum idle duration before a pooled connection is evicted. </summary>
     public TimeSpan ConnectionIdleLifetime
     {
@@ -82,7 +85,7 @@ public interface IDbDriverFactory
     #endregion Create Connections
 }
 
-public abstract class BaseDbDriverFactory : IDbDriverFactory
+public abstract class BaseDbDriverFactory : IDbDriverFactory, IAsyncDisposable, IDisposable
 {
     #region constants
 
@@ -94,36 +97,174 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
     private const int SingletonLockCount = 1;
     private const int ZeroCount = 0;
     private const int SingleConnectionCount = 1;
+    private const int UnsetPoolStrategy = -1;
+    private const int UnsetDbType = -1;
+    private const long UnsetConnectionNumber = long.MinValue;
 
     #endregion constants
 
 
+    #region nested types
+
+    private sealed class BoundedPoolGeneration
+    {
+        public SemaphoreSlim Semaphore { get; }
+        public ConcurrentStack<NpOnDbConnection> IdleConnections { get; } = new();
+        public int IdleCount;
+        private volatile bool _isRetired;
+
+        public BoundedPoolGeneration(int maxPoolSize)
+        {
+            int capped = Math.Max(MinPoolSize, maxPoolSize);
+            Semaphore = new SemaphoreSlim(capped, capped);
+        }
+
+        public bool IsRetired => _isRetired;
+
+        public void Retire() => _isRetired = true;
+
+        public bool TryPopIdle(out NpOnDbConnection connection)
+        {
+            if (IdleConnections.TryPop(out connection!))
+            {
+                Interlocked.Decrement(ref IdleCount);
+                return true;
+            }
+
+            return false;
+        }
+
+        public bool TryPushIdleIfUnderCapacity(NpOnDbConnection connection, int maxCapacity)
+        {
+            while (true)
+            {
+                if (_isRetired)
+                {
+                    return false;
+                }
+
+                int current = Volatile.Read(ref IdleCount);
+                if (current >= maxCapacity)
+                {
+                    return false;
+                }
+
+                if (Interlocked.CompareExchange(ref IdleCount, current + SingleConnectionCount, current) == current)
+                {
+                    IdleConnections.Push(connection);
+                    return true;
+                }
+            }
+        }
+    }
+
+    private sealed class NativePoolGeneration
+    {
+        public ConcurrentStack<NpOnDbConnection> IdleConnections { get; } = new();
+        public int IdleCount;
+        private volatile bool _isRetired;
+
+        public bool IsRetired => _isRetired;
+
+        public void Retire() => _isRetired = true;
+
+        public bool TryPopIdle(out NpOnDbConnection connection)
+        {
+            if (IdleConnections.TryPop(out connection!))
+            {
+                Interlocked.Decrement(ref IdleCount);
+                return true;
+            }
+
+            return false;
+        }
+
+        public bool TryPushIdleIfUnderCapacity(NpOnDbConnection connection, int maxCapacity)
+        {
+            while (true)
+            {
+                if (_isRetired)
+                {
+                    return false;
+                }
+
+                int current = Volatile.Read(ref IdleCount);
+                if (current >= maxCapacity)
+                {
+                    return false;
+                }
+
+                if (Interlocked.CompareExchange(ref IdleCount, current + SingleConnectionCount, current) == current)
+                {
+                    IdleConnections.Push(connection);
+                    return true;
+                }
+            }
+        }
+    }
+
+    #endregion nested types
+
+
     #region private parameters
 
-    protected EDb? DbType;
-    protected INpOnConnectOption? Option;
-    private int? _connectionNumber;
+    private int _dbType = UnsetDbType;
+    private INpOnConnectOption? _option;
+    private long _connectionNumber = UnsetConnectionNumber;
 
-    // LIFO stack for hot connections (BoundedFactoryPool) or closed shells (NativeDriverPool).
-    private readonly ConcurrentStack<NpOnDbConnection> _idleConnections = new();
-    private int _idleCount;
+    protected EDb? DbType
+    {
+        get
+        {
+            int raw = Volatile.Read(ref _dbType);
+            return raw >= ZeroCount ? (EDb)raw : null;
+        }
+        set => Volatile.Write(ref _dbType, value.HasValue ? (int)value.Value : UnsetDbType);
+    }
 
-    // MultiplexedSingleton state: single shared connection initialized/reconnected under a 1-slot lock.
+    protected INpOnConnectOption? Option
+    {
+        get => Volatile.Read(ref _option);
+        set => Volatile.Write(ref _option, value);
+    }
+
+    private int? ConnectionNumber
+    {
+        get
+        {
+            long raw = Interlocked.Read(ref _connectionNumber);
+            return raw == UnsetConnectionNumber ? null : (int)raw;
+        }
+        set => Interlocked.Exchange(ref _connectionNumber, value.HasValue ? value.Value : UnsetConnectionNumber);
+    }
+
+    // NativeDriverPool state: generation-isolated LIFO stack for closed driver shells + reference-identity lease tracking.
+    private NativePoolGeneration _nativePoolGeneration = new();
+    private readonly ConcurrentDictionary<NpOnDbConnection, NativePoolGeneration> _checkedOutNativeConnections =
+        new(ReferenceEqualityComparer.Instance);
+
+    // MultiplexedSingleton state: single shared connection initialized/reconnected under a 1-slot lock + generation fence.
     private readonly SemaphoreSlim _singletonInitLock = new(SingletonLockCount, SingletonLockCount);
     private NpOnDbConnection? _singletonConnection;
+    private long _singletonGeneration;
 
-    // BoundedFactoryPool state: hard-capped permit semaphore + reference-identity lease tracking.
-    private SemaphoreSlim _poolSemaphore = new(MinPoolSize, MinPoolSize);
-    private readonly ConcurrentDictionary<NpOnDbConnection, SemaphoreSlim> _checkedOutConnections =
+    // BoundedFactoryPool state: generation-isolated semaphore + idle stack + reference-identity lease tracking.
+    private BoundedPoolGeneration _poolGeneration = new(MinPoolSize);
+    private readonly ConcurrentDictionary<NpOnDbConnection, BoundedPoolGeneration> _checkedOutConnections =
         new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<Task, byte> _pendingBackgroundDisposes = new();
+    private readonly object _disposeTaskLock = new();
+    private Task? _disposeTask;
+    private int _activeSelfCreateCount;
+    private int _isDisposed;
 
     // Lazy driver strategy probe state (never opens sockets in constructor).
     private readonly object _strategyInitLock = new();
     private bool _strategyResolved;
-    private EDbPoolStrategy? _driverPreferredPoolStrategy;
+    private int _driverPreferredPoolStrategy = UnsetPoolStrategy;
     private NpOnDbConnection? _initialShell;
 
-    private int MaxPoolSize => Math.Max(MinPoolSize, _connectionNumber ?? DefaultConnectionNumber);
+    private int MaxPoolSize => Math.Max(MinPoolSize, ConnectionNumber ?? DefaultConnectionNumber);
 
     #endregion private parameters
 
@@ -139,6 +280,8 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
     public TimeSpan ConnectionMaxLifetime { get; set; } =
         TimeSpan.FromSeconds(DefaultConnectionMaxLifetimeSeconds);
 
+    public bool IsDisposed => Volatile.Read(ref _isDisposed) != ZeroCount;
+
     public virtual EDbPoolStrategy PoolStrategy => ResolvePoolStrategy();
 
     public int GetAliveConnectionNumbers => PoolStrategy switch
@@ -148,9 +291,9 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                 ? SingleConnectionCount
                 : ZeroCount,
         EDbPoolStrategy.BoundedFactoryPool =>
-            _idleConnections.Count(c => c.Driver.IsValidSession)
+            Volatile.Read(ref _poolGeneration).IdleConnections.Count(c => c.Driver.IsValidSession)
             + _checkedOutConnections.Keys.Count(c => c.Driver.IsValidSession),
-        _ => _connections?.Count(c => c.Driver.IsValidSession) ?? ZeroCount,
+        _ => Volatile.Read(ref _connections)?.Count(c => c.Driver.IsValidSession) ?? ZeroCount,
     };
 
     public int GetConnectionNumbers => PoolStrategy switch
@@ -158,8 +301,8 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
         EDbPoolStrategy.MultiplexedSingleton =>
             Volatile.Read(ref _singletonConnection) != null ? SingleConnectionCount : ZeroCount,
         EDbPoolStrategy.BoundedFactoryPool =>
-            Volatile.Read(ref _idleCount) + _checkedOutConnections.Count,
-        _ => _connections?.Count ?? ZeroCount,
+            Volatile.Read(ref Volatile.Read(ref _poolGeneration).IdleCount) + _checkedOutConnections.Count,
+        _ => Volatile.Read(ref _connections)?.Count ?? ZeroCount,
     };
 
     public EDb GetDbType() => DbType ?? EDb.Unknown;
@@ -171,9 +314,9 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                 ? [singleton]
                 : [],
         EDbPoolStrategy.BoundedFactoryPool =>
-            [.. _idleConnections.Where(c => c.Driver.IsValidSession),
+            [.. Volatile.Read(ref _poolGeneration).IdleConnections.Where(c => c.Driver.IsValidSession),
              .. _checkedOutConnections.Keys.Where(c => c.Driver.IsValidSession)],
-        _ => _connections?.Where(c => c.Driver.IsValidSession).ToList(),
+        _ => Volatile.Read(ref _connections)?.Where(c => c.Driver.IsValidSession).ToList(),
     };
 
     public NpOnDbConnection? FirstValidConnection => PoolStrategy switch
@@ -183,9 +326,9 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                 ? singleton
                 : null,
         EDbPoolStrategy.BoundedFactoryPool =>
-            _idleConnections.FirstOrDefault(c => c.Driver.IsValidSession)
+            Volatile.Read(ref _poolGeneration).IdleConnections.FirstOrDefault(c => c.Driver.IsValidSession)
             ?? _checkedOutConnections.Keys.FirstOrDefault(c => c.Driver.IsValidSession),
-        _ => _connections?.FirstOrDefault(c => c.Driver.IsValidSession),
+        _ => Volatile.Read(ref _connections)?.FirstOrDefault(c => c.Driver.IsValidSession),
     };
 
     public string DriverOptionKey => Option?.Code ?? throw new Exception(EDbError.Connection.GetDisplayName());
@@ -203,7 +346,7 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
             throw new ArgumentException("Config Option for Database is Invalid.", nameof(option));
         DbType = dbType;
         Option = option;
-        _connectionNumber = connectionNumber;
+        ConnectionNumber = connectionNumber;
         SelfCreateConnections(EConnectLink.SelfValidateConnection.GetDisplayName());
     }
 
@@ -223,24 +366,45 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
 
     public IDbDriverFactory CreateConnections(int connectionNumber = DefaultConnectionNumber)
     {
-        _connectionNumber = connectionNumber;
+        ConnectionNumber = connectionNumber;
         SelfCreateConnections(EConnectLink.SelfValidateConnection.GetDisplayName());
         return this;
     }
 
     public async Task<IDbDriverFactory> Reset(bool isResetParameters = false)
     {
+        if (Volatile.Read(ref _isDisposed) != ZeroCount)
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            return this;
+        }
+
         if (isResetParameters)
         {
             DbType = null;
             Option = null;
-            _connectionNumber = null;
+            ConnectionNumber = null;
         }
 
+        bool isDisposedDuringReset = false;
         lock (_strategyInitLock)
         {
-            _strategyResolved = false;
-            _driverPreferredPoolStrategy = null;
+            if (Volatile.Read(ref _isDisposed) != ZeroCount)
+            {
+                Volatile.Write(ref _strategyResolved, true);
+                isDisposedDuringReset = true;
+            }
+            else
+            {
+                Volatile.Write(ref _strategyResolved, false);
+                Volatile.Write(ref _driverPreferredPoolStrategy, UnsetPoolStrategy);
+            }
+        }
+
+        if (isDisposedDuringReset)
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            return this;
         }
 
         var initialShell = Interlocked.Exchange(ref _initialShell, null);
@@ -249,31 +413,151 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
             await SafeCloseAndDisposeAsync(initialShell).ConfigureAwait(false);
         }
 
+        Interlocked.Increment(ref _singletonGeneration);
         var singleton = Interlocked.Exchange(ref _singletonConnection, null);
         if (singleton != null)
         {
             await SafeCloseAndDisposeAsync(singleton).ConfigureAwait(false);
         }
 
-        while (TryPopIdle(out var idleConnection))
+        int nextPoolSize = MaxPoolSize;
+        var nextGen = new BoundedPoolGeneration(nextPoolSize);
+        var oldGen = Interlocked.Exchange(ref _poolGeneration, nextGen);
+        oldGen.Retire();
+
+        while (oldGen.TryPopIdle(out var idleConnection))
         {
             await SafeCloseAndDisposeAsync(idleConnection).ConfigureAwait(false);
         }
 
-        if (_connections != null)
+        var nextNativeGen = new NativePoolGeneration();
+        var oldNativeGen = Interlocked.Exchange(ref _nativePoolGeneration, nextNativeGen);
+        oldNativeGen.Retire();
+
+        while (oldNativeGen.TryPopIdle(out var nativeIdleConnection))
         {
-            foreach (var connection in _connections)
+            await SafeCloseAndDisposeAsync(nativeIdleConnection).ConfigureAwait(false);
+        }
+
+        var connections = Interlocked.Exchange(ref _connections, null);
+        if (connections != null)
+        {
+            foreach (var connection in connections)
             {
                 await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
             }
-
-            _connections.Clear();
         }
 
-        int nextPoolSize = MaxPoolSize;
-        Volatile.Write(ref _poolSemaphore, new SemaphoreSlim(nextPoolSize, nextPoolSize));
+        if (Volatile.Read(ref _isDisposed) != ZeroCount)
+        {
+            lock (_strategyInitLock)
+            {
+                Volatile.Write(ref _strategyResolved, true);
+            }
+
+            nextGen.Retire();
+            while (nextGen.TryPopIdle(out var lateIdle))
+            {
+                await SafeCloseAndDisposeAsync(lateIdle).ConfigureAwait(false);
+            }
+
+            nextNativeGen.Retire();
+            while (nextNativeGen.TryPopIdle(out var lateNativeIdle))
+            {
+                await SafeCloseAndDisposeAsync(lateNativeIdle).ConfigureAwait(false);
+            }
+
+            await DisposeAsync().ConfigureAwait(false);
+        }
 
         return this;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Task disposeTask;
+        lock (_disposeTaskLock)
+        {
+            if (_disposeTask == null)
+            {
+                Interlocked.Exchange(ref _isDisposed, SingleConnectionCount);
+                _disposeTask = DrainDisposedFactoryAndSuppressFinalizeAsync();
+            }
+
+            disposeTask = _disposeTask;
+        }
+
+        return new ValueTask(disposeTask);
+    }
+
+    private async Task DrainDisposedFactoryAndSuppressFinalizeAsync()
+    {
+        await DrainDisposedFactoryAsync().ConfigureAwait(false);
+        GC.SuppressFinalize(this);
+    }
+
+    private async Task DrainDisposedFactoryAsync()
+    {
+        while (Volatile.Read(ref _activeSelfCreateCount) > ZeroCount)
+        {
+            await Task.Yield();
+        }
+
+        lock (_strategyInitLock)
+        {
+            // Barrier: ensure any in-flight ResolvePoolStrategy finishes publishing/tracking _initialShell
+            // and prevent subsequent PoolStrategy reads from probing InitConnection() on a disposed factory.
+            Volatile.Write(ref _strategyResolved, true);
+        }
+
+        var currentGen = Volatile.Read(ref _poolGeneration);
+        currentGen.Retire();
+
+        while (currentGen.TryPopIdle(out var idleConnection))
+        {
+            await SafeCloseAndDisposeAsync(idleConnection).ConfigureAwait(false);
+        }
+
+        var currentNativeGen = Volatile.Read(ref _nativePoolGeneration);
+        currentNativeGen.Retire();
+
+        while (currentNativeGen.TryPopIdle(out var nativeIdleConnection))
+        {
+            await SafeCloseAndDisposeAsync(nativeIdleConnection).ConfigureAwait(false);
+        }
+
+        var initialShell = Interlocked.Exchange(ref _initialShell, null);
+        if (initialShell != null)
+        {
+            await SafeCloseAndDisposeAsync(initialShell).ConfigureAwait(false);
+        }
+
+        Interlocked.Increment(ref _singletonGeneration);
+        var singleton = Interlocked.Exchange(ref _singletonConnection, null);
+        if (singleton != null)
+        {
+            await SafeCloseAndDisposeAsync(singleton).ConfigureAwait(false);
+        }
+
+        var connections = Interlocked.Exchange(ref _connections, null);
+        if (connections != null)
+        {
+            foreach (var connection in connections)
+            {
+                await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
+            }
+        }
+
+        await AwaitPendingBackgroundDisposesAsync().ConfigureAwait(false);
+    }
+
+    public void Dispose()
+    {
+        var disposeTask = DisposeAsync();
+        if (!disposeTask.IsCompletedSuccessfully)
+        {
+            disposeTask.AsTask().GetAwaiter().GetResult();
+        }
     }
 
     public async Task<int> OpenConnections(int connectionNumber = DefaultConnectionNumber,
@@ -298,7 +582,9 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                 return ZeroCount;
             }
 
-            if (strategy != EDbPoolStrategy.MultiplexedSingleton)
+            if (strategy != EDbPoolStrategy.MultiplexedSingleton
+                || _checkedOutNativeConnections.ContainsKey(connection)
+                || _checkedOutConnections.ContainsKey(connection))
             {
                 await ReleaseConnectionAsync(connection).ConfigureAwait(false);
             }
@@ -329,6 +615,11 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
     /// </summary>
     public ValueTask<NpOnDbConnection?> GetConnectionAsync(CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref _isDisposed) != ZeroCount)
+        {
+            return ValueTask.FromException<NpOnDbConnection?>(new ObjectDisposedException(GetType().Name));
+        }
+
         var strategy = PoolStrategy;
 
         if (strategy == EDbPoolStrategy.MultiplexedSingleton)
@@ -336,6 +627,11 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
             var existing = Volatile.Read(ref _singletonConnection);
             if (existing is { Driver.IsValidSession: true })
             {
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    return ValueTask.FromException<NpOnDbConnection?>(new ObjectDisposedException(GetType().Name));
+                }
+
                 existing.Driver.TouchLastUsed();
                 existing.Driver.ResetSessionTimeout();
                 return ValueTask.FromResult<NpOnDbConnection?>(existing);
@@ -364,13 +660,34 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
     }
 
     /// <summary>
-    /// Returns the connection to the pool asynchronously according to <see cref="PoolStrategy"/>.
+    /// Returns the connection to the pool asynchronously according to active lease ownership or <see cref="PoolStrategy"/>.
     /// </summary>
     public ValueTask ReleaseConnectionAsync(NpOnDbConnection? connection)
     {
         if (connection == null)
         {
             return ValueTask.CompletedTask;
+        }
+
+        if (_checkedOutNativeConnections.ContainsKey(connection))
+        {
+            return ReleaseNativeDriverConnectionAsync(connection);
+        }
+
+        if (_checkedOutConnections.ContainsKey(connection))
+        {
+            return ReleaseBoundedPoolConnectionAsync(connection);
+        }
+
+        if (ReferenceEquals(Volatile.Read(ref _singletonConnection), connection))
+        {
+            if (connection.Driver.IsValidSession)
+            {
+                connection.Driver.TouchLastUsed();
+                return ValueTask.CompletedTask;
+            }
+
+            return InvalidateSingletonConnectionAsync(connection);
         }
 
         var strategy = PoolStrategy;
@@ -394,27 +711,94 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
 
     private async ValueTask<NpOnDbConnection?> GetNativeDriverConnectionAsync(CancellationToken cancellationToken)
     {
-        var connection = TryPopIdle(out var recycledShell)
-            ? recycledShell
-            : TakeInitialShellOrCreate();
-
-        try
+        while (true)
         {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _isDisposed) != ZeroCount)
+            {
+                throw new ObjectDisposedException(GetType().Name);
+            }
+
+            var gen = Volatile.Read(ref _nativePoolGeneration);
+            if (gen.IsRetired)
+            {
+                continue;
+            }
+
+            NpOnDbConnection connection;
+            if (gen.TryPopIdle(out var recycledShell))
+            {
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    await SafeCloseAndDisposeAsync(recycledShell).ConfigureAwait(false);
+                    throw new ObjectDisposedException(GetType().Name);
+                }
+
+                if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _nativePoolGeneration)))
+                {
+                    await SafeCloseAndDisposeAsync(recycledShell).ConfigureAwait(false);
+                    continue;
+                }
+
+                connection = recycledShell;
+            }
+            else
+            {
+                connection = TakeInitialShellOrCreate();
+            }
+
+            try
+            {
+                await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
+                throw;
+            }
+
+            if (Volatile.Read(ref _isDisposed) != ZeroCount)
+            {
+                await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
+                throw new ObjectDisposedException(GetType().Name);
+            }
+
+            if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _nativePoolGeneration)))
+            {
+                await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
+                continue;
+            }
+
             connection.Driver.IsBusy = true;
             connection.Driver.TouchLastUsed();
             connection.Driver.ResetSessionTimeout();
+            _checkedOutNativeConnections[connection] = gen;
+
+            if (Volatile.Read(ref _isDisposed) != ZeroCount)
+            {
+                _checkedOutNativeConnections.TryRemove(connection, out _);
+                await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
+                throw new ObjectDisposedException(GetType().Name);
+            }
+
+            if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _nativePoolGeneration)))
+            {
+                _checkedOutNativeConnections.TryRemove(connection, out _);
+                await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
+                continue;
+            }
+
             return connection;
-        }
-        catch
-        {
-            await SafeCloseAndDisposeAsync(connection).ConfigureAwait(false);
-            throw;
         }
     }
 
     private async ValueTask ReleaseNativeDriverConnectionAsync(NpOnDbConnection connection)
     {
+        if (!_checkedOutNativeConnections.TryRemove(connection, out var leaseGen))
+        {
+            return;
+        }
+
         try
         {
             await SafeCloseAsync(connection).ConfigureAwait(false);
@@ -425,50 +809,139 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
             connection.Driver.TouchLastUsed();
         }
 
-        if (!TryPushIdleIfUnderCapacity(connection, MaxPoolSize))
+        if (Volatile.Read(ref _isDisposed) == ZeroCount
+            && !leaseGen.IsRetired
+            && ReferenceEquals(leaseGen, Volatile.Read(ref _nativePoolGeneration))
+            && leaseGen.TryPushIdleIfUnderCapacity(connection, MaxPoolSize))
         {
-            await SafeDisposeDriverAsync(connection).ConfigureAwait(false);
+            if (Volatile.Read(ref _isDisposed) == ZeroCount
+                && !leaseGen.IsRetired
+                && ReferenceEquals(leaseGen, Volatile.Read(ref _nativePoolGeneration)))
+            {
+                return;
+            }
+
+            while (leaseGen.TryPopIdle(out var stale))
+            {
+                await SafeCloseAndDisposeAsync(stale).ConfigureAwait(false);
+            }
+
+            return;
         }
+
+        await SafeDisposeDriverAsync(connection).ConfigureAwait(false);
     }
 
     private async ValueTask<NpOnDbConnection?> GetMultiplexedSingletonSlowAsync(CancellationToken cancellationToken)
     {
-        await _singletonInitLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        while (true)
         {
-            var current = Volatile.Read(ref _singletonConnection);
-            if (current is { Driver.IsValidSession: true })
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _isDisposed) != ZeroCount)
             {
-                current.Driver.TouchLastUsed();
-                current.Driver.ResetSessionTimeout();
-                return current;
+                throw new ObjectDisposedException(GetType().Name);
             }
 
-            if (current != null)
-            {
-                Volatile.Write(ref _singletonConnection, null);
-                await SafeCloseAndDisposeAsync(current).ConfigureAwait(false);
-            }
-
-            var fresh = TakeInitialShellOrCreate();
+            await _singletonInitLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await fresh.OpenAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
-                throw;
-            }
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    throw new ObjectDisposedException(GetType().Name);
+                }
 
-            fresh.Driver.TouchLastUsed();
-            fresh.Driver.ResetSessionTimeout();
-            Volatile.Write(ref _singletonConnection, fresh);
-            return fresh;
-        }
-        finally
-        {
-            _singletonInitLock.Release();
+                long genBeforeOpen = Volatile.Read(ref _singletonGeneration);
+                var current = Volatile.Read(ref _singletonConnection);
+                if (current is { Driver.IsValidSession: true })
+                {
+                    current.Driver.TouchLastUsed();
+                    current.Driver.ResetSessionTimeout();
+                    return current;
+                }
+
+                if (current != null)
+                {
+                    if (ReferenceEquals(
+                            Interlocked.CompareExchange(ref _singletonConnection, null, current),
+                            current))
+                    {
+                        await SafeCloseAndDisposeAsync(current).ConfigureAwait(false);
+                    }
+                }
+
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    throw new ObjectDisposedException(GetType().Name);
+                }
+
+                if (Volatile.Read(ref _singletonGeneration) != genBeforeOpen)
+                {
+                    continue;
+                }
+
+                var fresh = TakeInitialShellOrCreate();
+                try
+                {
+                    await fresh.OpenAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    throw;
+                }
+
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    throw new ObjectDisposedException(GetType().Name);
+                }
+
+                if (Volatile.Read(ref _singletonGeneration) != genBeforeOpen)
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    continue;
+                }
+
+                fresh.Driver.TouchLastUsed();
+                fresh.Driver.ResetSessionTimeout();
+
+                var existing = Interlocked.CompareExchange(ref _singletonConnection, fresh, null);
+                if (existing != null)
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    if (ReferenceEquals(
+                            Interlocked.CompareExchange(ref _singletonConnection, null, fresh),
+                            fresh))
+                    {
+                        await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    }
+
+                    throw new ObjectDisposedException(GetType().Name);
+                }
+
+                if (Volatile.Read(ref _singletonGeneration) != genBeforeOpen)
+                {
+                    if (ReferenceEquals(
+                            Interlocked.CompareExchange(ref _singletonConnection, null, fresh),
+                            fresh))
+                    {
+                        await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
+                return fresh;
+            }
+            finally
+            {
+                _singletonInitLock.Release();
+            }
         }
     }
 
@@ -483,53 +956,118 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
 
     private async ValueTask<NpOnDbConnection?> GetBoundedPoolConnectionAsync(CancellationToken cancellationToken)
     {
-        var semaphore = Volatile.Read(ref _poolSemaphore);
-        await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        try
+        while (true)
         {
-            DateTime nowUtc = DateTime.UtcNow;
-            TimeSpan idleLifetime = ConnectionIdleLifetime;
-            TimeSpan maxLifetime = ConnectionMaxLifetime;
-
-            while (TryPopIdle(out var pooled))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _isDisposed) != ZeroCount)
             {
-                bool isExpired = (idleLifetime > TimeSpan.Zero && (nowUtc - pooled.Driver.LastUsedUtc) > idleLifetime)
-                                 || (maxLifetime > TimeSpan.Zero && (nowUtc - pooled.Driver.CreatedUtc) > maxLifetime);
-
-                if (!isExpired && pooled.Driver.IsValidSession)
-                {
-                    pooled.Driver.IsBusy = true;
-                    pooled.Driver.TouchLastUsed();
-                    pooled.Driver.ResetSessionTimeout();
-                    _checkedOutConnections[pooled] = semaphore;
-                    return pooled;
-                }
-
-                await SafeCloseAndDisposeAsync(pooled).ConfigureAwait(false);
+                throw new ObjectDisposedException(GetType().Name);
             }
 
-            var fresh = TakeInitialShellOrCreate();
+            var gen = Volatile.Read(ref _poolGeneration);
+            await gen.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            bool handedOffToCaller = false;
             try
             {
-                await fresh.OpenAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
-                throw;
-            }
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    throw new ObjectDisposedException(GetType().Name);
+                }
 
-            fresh.Driver.IsBusy = true;
-            fresh.Driver.TouchLastUsed();
-            fresh.Driver.ResetSessionTimeout();
-            _checkedOutConnections[fresh] = semaphore;
-            return fresh;
-        }
-        catch
-        {
-            semaphore.Release();
-            throw;
+                if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _poolGeneration)))
+                {
+                    continue;
+                }
+
+                DateTime nowUtc = DateTime.UtcNow;
+                TimeSpan idleLifetime = ConnectionIdleLifetime;
+                TimeSpan maxLifetime = ConnectionMaxLifetime;
+
+                while (gen.TryPopIdle(out var pooled))
+                {
+                    if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _poolGeneration)))
+                    {
+                        await SafeCloseAndDisposeAsync(pooled).ConfigureAwait(false);
+                        pooled = null;
+                        break;
+                    }
+
+                    bool isExpired = (idleLifetime > TimeSpan.Zero && (nowUtc - pooled.Driver.LastUsedUtc) > idleLifetime)
+                                     || (maxLifetime > TimeSpan.Zero && (nowUtc - pooled.Driver.CreatedUtc) > maxLifetime);
+
+                    if (!isExpired && pooled.Driver.IsValidSession)
+                    {
+                        pooled.Driver.IsBusy = true;
+                        pooled.Driver.TouchLastUsed();
+                        pooled.Driver.ResetSessionTimeout();
+                        _checkedOutConnections[pooled] = gen;
+
+                        if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _poolGeneration)))
+                        {
+                            _checkedOutConnections.TryRemove(pooled, out _);
+                            await SafeCloseAndDisposeAsync(pooled).ConfigureAwait(false);
+                            pooled = null;
+                            break;
+                        }
+
+                        handedOffToCaller = true;
+                        return pooled;
+                    }
+
+                    await SafeCloseAndDisposeAsync(pooled).ConfigureAwait(false);
+                }
+
+                if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _poolGeneration)))
+                {
+                    continue;
+                }
+
+                var fresh = TakeInitialShellOrCreate();
+                try
+                {
+                    await fresh.OpenAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    throw;
+                }
+
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    throw new ObjectDisposedException(GetType().Name);
+                }
+
+                if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _poolGeneration)))
+                {
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    continue;
+                }
+
+                fresh.Driver.IsBusy = true;
+                fresh.Driver.TouchLastUsed();
+                fresh.Driver.ResetSessionTimeout();
+                _checkedOutConnections[fresh] = gen;
+
+                if (gen.IsRetired || !ReferenceEquals(gen, Volatile.Read(ref _poolGeneration)))
+                {
+                    _checkedOutConnections.TryRemove(fresh, out _);
+                    await SafeCloseAndDisposeAsync(fresh).ConfigureAwait(false);
+                    continue;
+                }
+
+                handedOffToCaller = true;
+                return fresh;
+            }
+            finally
+            {
+                if (!handedOffToCaller)
+                {
+                    ReleaseSemaphoreSafely(gen.Semaphore);
+                }
+            }
         }
     }
 
@@ -537,7 +1075,7 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
     {
         // Idempotent lease removal: a duplicate release NEVER over-releases the semaphore
         // and never interferes with another caller that may have already re-acquired the connection.
-        if (!_checkedOutConnections.TryRemove(connection, out var leaseSemaphore))
+        if (!_checkedOutConnections.TryRemove(connection, out var leaseGen))
         {
             return;
         }
@@ -548,17 +1086,31 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
             connection.Driver.ResetSessionTimeout();
             connection.Driver.IsBusy = false;
 
-            var currentSemaphore = Volatile.Read(ref _poolSemaphore);
-            bool isSamePoolGeneration = ReferenceEquals(leaseSemaphore, currentSemaphore);
             TimeSpan maxLifetime = ConnectionMaxLifetime;
             bool isExpired = maxLifetime > TimeSpan.Zero
                              && (DateTime.UtcNow - connection.Driver.CreatedUtc) >= maxLifetime;
 
-            if (isSamePoolGeneration
+            if (Volatile.Read(ref _isDisposed) == ZeroCount
+                && !leaseGen.IsRetired
+                && ReferenceEquals(leaseGen, Volatile.Read(ref _poolGeneration))
                 && connection.Driver.IsValidSession
                 && !isExpired
-                && TryPushIdleIfUnderCapacity(connection, MaxPoolSize))
+                && leaseGen.TryPushIdleIfUnderCapacity(connection, MaxPoolSize))
             {
+                if (Volatile.Read(ref _isDisposed) == ZeroCount
+                    && !leaseGen.IsRetired
+                    && ReferenceEquals(leaseGen, Volatile.Read(ref _poolGeneration)))
+                {
+                    return;
+                }
+
+                // Reset/SelfCreateConnections/Dispose retired leaseGen concurrently with our push.
+                // Drain ONLY leaseGen.IdleConnections so zero pre-Reset connections survive and newGen is untouched.
+                while (leaseGen.TryPopIdle(out var stale))
+                {
+                    await SafeCloseAndDisposeAsync(stale).ConfigureAwait(false);
+                }
+
                 return;
             }
 
@@ -566,7 +1118,7 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
         }
         finally
         {
-            leaseSemaphore.Release();
+            ReleaseSemaphoreSafely(leaseGen.Semaphore);
         }
     }
 
@@ -575,11 +1127,22 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
 
     #region Helpers
 
+    private EDbPoolStrategy ReadCachedPoolStrategyOrFallback()
+    {
+        int cached = Volatile.Read(ref _driverPreferredPoolStrategy);
+        return cached >= ZeroCount ? (EDbPoolStrategy)cached : GetDbType().GetPoolStrategy();
+    }
+
     private EDbPoolStrategy ResolvePoolStrategy()
     {
+        if (Volatile.Read(ref _isDisposed) != ZeroCount)
+        {
+            return ReadCachedPoolStrategyOrFallback();
+        }
+
         if (Volatile.Read(ref _strategyResolved))
         {
-            return _driverPreferredPoolStrategy ?? GetDbType().GetPoolStrategy();
+            return ReadCachedPoolStrategyOrFallback();
         }
 
         if (DbType == null || Option == null)
@@ -589,9 +1152,9 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
 
         lock (_strategyInitLock)
         {
-            if (_strategyResolved)
+            if (Volatile.Read(ref _isDisposed) != ZeroCount || Volatile.Read(ref _strategyResolved))
             {
-                return _driverPreferredPoolStrategy ?? GetDbType().GetPoolStrategy();
+                return ReadCachedPoolStrategyOrFallback();
             }
 
             try
@@ -599,11 +1162,29 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                 var probeShell = InitConnection();
                 if (probeShell != null)
                 {
-                    _driverPreferredPoolStrategy = probeShell.Driver.PreferredPoolStrategy;
-                    var previousShell = Interlocked.Exchange(ref _initialShell, probeShell);
-                    if (previousShell != null)
+                    EDbPoolStrategy? preferred = probeShell.Driver.PreferredPoolStrategy;
+                    Volatile.Write(ref _driverPreferredPoolStrategy,
+                        preferred.HasValue ? (int)preferred.Value : UnsetPoolStrategy);
+                    if (Volatile.Read(ref _isDisposed) != ZeroCount)
                     {
-                        _ = SafeCloseAndDisposeAsync(previousShell);
+                        TrackBackgroundDispose(SafeCloseAndDisposeAsync(probeShell));
+                    }
+                    else
+                    {
+                        var previousShell = Interlocked.Exchange(ref _initialShell, probeShell);
+                        if (previousShell != null)
+                        {
+                            TrackBackgroundDispose(SafeCloseAndDisposeAsync(previousShell));
+                        }
+
+                        if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                        {
+                            var lateShell = Interlocked.Exchange(ref _initialShell, null);
+                            if (lateShell != null)
+                            {
+                                TrackBackgroundDispose(SafeCloseAndDisposeAsync(lateShell));
+                            }
+                        }
                     }
                 }
 
@@ -615,7 +1196,7 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                 return GetDbType().GetPoolStrategy();
             }
 
-            return _driverPreferredPoolStrategy ?? GetDbType().GetPoolStrategy();
+            return ReadCachedPoolStrategyOrFallback();
         }
     }
 
@@ -636,32 +1217,67 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
         return created;
     }
 
-    private bool TryPopIdle(out NpOnDbConnection connection)
+    private void TrackBackgroundDispose(Task disposeTask)
     {
-        if (_idleConnections.TryPop(out connection!))
+        if (disposeTask.IsCompleted)
         {
-            Interlocked.Decrement(ref _idleCount);
-            return true;
+            return;
         }
 
-        return false;
+        _pendingBackgroundDisposes.TryAdd(disposeTask, byte.MinValue);
+        _ = disposeTask.ContinueWith(
+            static (completedTask, state) =>
+            {
+                var pending = (ConcurrentDictionary<Task, byte>)state!;
+                pending.TryRemove(completedTask, out _);
+            },
+            _pendingBackgroundDisposes,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
-    private bool TryPushIdleIfUnderCapacity(NpOnDbConnection connection, int maxCapacity)
+    private async Task AwaitPendingBackgroundDisposesAsync()
     {
-        while (true)
+        while (Volatile.Read(ref _activeSelfCreateCount) > ZeroCount || !_pendingBackgroundDisposes.IsEmpty)
         {
-            int current = Volatile.Read(ref _idleCount);
-            if (current >= maxCapacity)
+            if (Volatile.Read(ref _activeSelfCreateCount) > ZeroCount)
             {
-                return false;
+                await Task.Yield();
+                continue;
             }
 
-            if (Interlocked.CompareExchange(ref _idleCount, current + SingleConnectionCount, current) == current)
+            var snapshot = _pendingBackgroundDisposes.Keys.ToArray();
+            if (snapshot.Length == ZeroCount)
             {
-                _idleConnections.Push(connection);
-                return true;
+                if (Volatile.Read(ref _activeSelfCreateCount) == ZeroCount && _pendingBackgroundDisposes.IsEmpty)
+                {
+                    break;
+                }
+
+                continue;
             }
+
+            await Task.WhenAll(snapshot).ConfigureAwait(false);
+        }
+    }
+
+    private static void ReleaseSemaphoreSafely(SemaphoreSlim? semaphore)
+    {
+        if (semaphore == null)
+        {
+            return;
+        }
+
+        try
+        {
+            semaphore.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (SemaphoreFullException)
+        {
         }
     }
 
@@ -723,7 +1339,7 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                     "Connection options have not been set or are invalid. Call WithOptions() with valid options before creating connections.");
             }
 
-            if (_connectionNumber == null)
+            if (ConnectionNumber == null)
             {
                 throw new InvalidOperationException(
                     "Connection number have not been set or are invalid. Call CreateConnections() before creating connections.");
@@ -735,35 +1351,102 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
                     new Exception("Need to configure driver correctly"));
             }
 
-            lock (_strategyInitLock)
+            Interlocked.Increment(ref _activeSelfCreateCount);
+            try
             {
-                _strategyResolved = false;
-                _driverPreferredPoolStrategy = null;
-            }
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    DrainDisposedFactoryFireAndForget();
+                    return this;
+                }
 
-            var oldInitialShell = Interlocked.Exchange(ref _initialShell, null);
-            if (oldInitialShell != null)
+                bool isDisposedBeforeStrategyReset = false;
+                lock (_strategyInitLock)
+                {
+                    if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                    {
+                        Volatile.Write(ref _strategyResolved, true);
+                        isDisposedBeforeStrategyReset = true;
+                    }
+                    else
+                    {
+                        Volatile.Write(ref _strategyResolved, false);
+                        Volatile.Write(ref _driverPreferredPoolStrategy, UnsetPoolStrategy);
+                    }
+                }
+
+                if (isDisposedBeforeStrategyReset)
+                {
+                    DrainDisposedFactoryFireAndForget();
+                    return this;
+                }
+
+                var oldInitialShell = Interlocked.Exchange(ref _initialShell, null);
+                if (oldInitialShell != null)
+                {
+                    TrackBackgroundDispose(SafeCloseAndDisposeAsync(oldInitialShell));
+                }
+
+                Interlocked.Increment(ref _singletonGeneration);
+                var oldSingleton = Interlocked.Exchange(ref _singletonConnection, null);
+                if (oldSingleton != null)
+                {
+                    TrackBackgroundDispose(SafeCloseAndDisposeAsync(oldSingleton));
+                }
+
+                // Atomically swap BoundedPoolGeneration and NativePoolGeneration and retire old generations
+                // before draining idle connections so concurrent Get/Release calls are generation-isolated.
+                // NativeDriverPool and MultiplexedSingleton do NOT pre-open sockets here.
+                int maxPoolSize = MaxPoolSize;
+                var nextGen = new BoundedPoolGeneration(maxPoolSize);
+                var oldGen = Interlocked.Exchange(ref _poolGeneration, nextGen);
+                oldGen.Retire();
+
+                while (oldGen.TryPopIdle(out var oldIdle))
+                {
+                    TrackBackgroundDispose(SafeCloseAndDisposeAsync(oldIdle));
+                }
+
+                var nextNativeGen = new NativePoolGeneration();
+                var oldNativeGen = Interlocked.Exchange(ref _nativePoolGeneration, nextNativeGen);
+                oldNativeGen.Retire();
+
+                while (oldNativeGen.TryPopIdle(out var oldNativeIdle))
+                {
+                    TrackBackgroundDispose(SafeCloseAndDisposeAsync(oldNativeIdle));
+                }
+
+                List<NpOnDbConnection> newConnections = [];
+                var previousConnections = Interlocked.Exchange(ref _connections, newConnections);
+                if (previousConnections is { Count: > ZeroCount })
+                {
+                    foreach (var previousConnection in previousConnections)
+                    {
+                        TrackBackgroundDispose(SafeCloseAndDisposeAsync(previousConnection));
+                    }
+                }
+
+                if (Volatile.Read(ref _isDisposed) != ZeroCount)
+                {
+                    nextGen.Retire();
+                    while (nextGen.TryPopIdle(out var lateIdle))
+                    {
+                        TrackBackgroundDispose(SafeCloseAndDisposeAsync(lateIdle));
+                    }
+
+                    nextNativeGen.Retire();
+                    while (nextNativeGen.TryPopIdle(out var lateNativeIdle))
+                    {
+                        TrackBackgroundDispose(SafeCloseAndDisposeAsync(lateNativeIdle));
+                    }
+
+                    DrainDisposedFactoryFireAndForget();
+                }
+            }
+            finally
             {
-                _ = SafeCloseAndDisposeAsync(oldInitialShell);
+                Interlocked.Decrement(ref _activeSelfCreateCount);
             }
-
-            var oldSingleton = Interlocked.Exchange(ref _singletonConnection, null);
-            if (oldSingleton != null)
-            {
-                _ = SafeCloseAndDisposeAsync(oldSingleton);
-            }
-
-            while (TryPopIdle(out var oldIdle))
-            {
-                _ = SafeCloseAndDisposeAsync(oldIdle);
-            }
-
-            _connections = [];
-
-            // Reinitialize the BoundedFactoryPool semaphore whenever pool size changes.
-            // NativeDriverPool and MultiplexedSingleton do NOT pre-open sockets here.
-            int maxPoolSize = MaxPoolSize;
-            Volatile.Write(ref _poolSemaphore, new SemaphoreSlim(maxPoolSize, maxPoolSize));
         }
         catch (ArgumentException exception)
         {
@@ -779,6 +1462,52 @@ public abstract class BaseDbDriverFactory : IDbDriverFactory
         }
 
         return this;
+    }
+
+    private void DrainDisposedFactoryFireAndForget()
+    {
+        lock (_strategyInitLock)
+        {
+            Volatile.Write(ref _strategyResolved, true);
+        }
+
+        var currentGen = Volatile.Read(ref _poolGeneration);
+        currentGen.Retire();
+
+        while (currentGen.TryPopIdle(out var idleConnection))
+        {
+            TrackBackgroundDispose(SafeCloseAndDisposeAsync(idleConnection));
+        }
+
+        var currentNativeGen = Volatile.Read(ref _nativePoolGeneration);
+        currentNativeGen.Retire();
+
+        while (currentNativeGen.TryPopIdle(out var nativeIdleConnection))
+        {
+            TrackBackgroundDispose(SafeCloseAndDisposeAsync(nativeIdleConnection));
+        }
+
+        var initialShell = Interlocked.Exchange(ref _initialShell, null);
+        if (initialShell != null)
+        {
+            TrackBackgroundDispose(SafeCloseAndDisposeAsync(initialShell));
+        }
+
+        Interlocked.Increment(ref _singletonGeneration);
+        var singleton = Interlocked.Exchange(ref _singletonConnection, null);
+        if (singleton != null)
+        {
+            TrackBackgroundDispose(SafeCloseAndDisposeAsync(singleton));
+        }
+
+        var connections = Interlocked.Exchange(ref _connections, null);
+        if (connections is { Count: > ZeroCount })
+        {
+            foreach (var connection in connections)
+            {
+                TrackBackgroundDispose(SafeCloseAndDisposeAsync(connection));
+            }
+        }
     }
 
     #endregion Helpers

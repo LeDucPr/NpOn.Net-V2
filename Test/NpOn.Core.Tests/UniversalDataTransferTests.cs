@@ -19,6 +19,7 @@ using Common.Extensions.NpOn.ICommonDb.Transfers;
 using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
 using Common.Infrastructures.NpOn.DuckDbExtCm.Connections;
 using Common.Infrastructures.NpOn.SqliteExtCm.Connections;
+using NpOn.Core.Tests.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -168,8 +169,7 @@ public class UniversalDataTransferTests(ITestOutputHelper output)
     private const int BaseMinute = 30;
 
     // Live 3-hop Postgres -> SQLite -> DuckDB constants
-    private const string LocalPostgresAccountConnStr =
-        "Host=127.0.0.1;Port=5432;Username=postgres;Password=password;Database=account;Pooling=true;Maximum Pool Size=10;";
+    private static string LocalPostgresAccountConnStr => LiveTestEndpoints.PostgresAccountConnStr;
     private const long PostgresMaxRows = 50L;
     private const int PostgresTransferPageSize = 25;
     private const double TimestampToleranceSeconds = 1.0;
@@ -715,6 +715,7 @@ public class UniversalDataTransferTests(ITestOutputHelper output)
     #region (c) REAL Live Cross-Engine Data Transfer #1: SQLite (WAL) -> DuckDB
 
     [Fact]
+    [Trait("Category", "IntegrationInProc")]
     public async Task LiveTransfer_SqliteWalToDuckDb_MultiTypePaginationAndIdempotentMerge_ShouldMatchEveryRow()
     {
         string tempSqlitePath = Path.Combine(Path.GetTempPath(), $"npon_xfer_src_{Guid.CreateVersion7():N}.db");
@@ -857,6 +858,7 @@ public class UniversalDataTransferTests(ITestOutputHelper output)
     #region (d) REAL Live Cross-Engine Data Transfer #2: DuckDB -> SQLite (WAL)
 
     [Fact]
+    [Trait("Category", "IntegrationInProc")]
     public async Task LiveTransfer_DuckDbToSqliteWal_ReverseRoundTrip_ShouldPreserveAllRowsAndValues()
     {
         string tempDuckDbPath = Path.Combine(Path.GetTempPath(), $"npon_xfer_rev_src_{Guid.CreateVersion7():N}.duckdb");
@@ -977,6 +979,7 @@ public class UniversalDataTransferTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
     [Trait("Category", "IntegrationPostgres")]
     public async Task LiveTransfer_ThreeHop_PostgresToSqliteWalToDuckDb_AccSrvAccount_ShouldMatchAllHops()
     {

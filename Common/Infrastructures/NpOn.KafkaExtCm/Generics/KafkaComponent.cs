@@ -20,7 +20,8 @@ public class KafkaComponent<T> where T : CommonMessageContent
 #if DEBUG
         _ = $"{parts![^2]}.{parts[^1]}";
 #endif
-        TopicName = EApplicationConfiguration.KafkaTopicName.GetAppSettingConfig() ?? parts[^2];
+        string? configuredTopic = EApplicationConfiguration.KafkaTopicName.GetAppSettingConfig();
+        TopicName = string.IsNullOrWhiteSpace(configuredTopic) ? parts[^2] : configuredTopic;
         PartitionName = parts[^1];
         RoutingKey = $"{TopicName}.{PartitionName}";
     }

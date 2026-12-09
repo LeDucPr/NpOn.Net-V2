@@ -107,7 +107,7 @@ public class AccountPermissionService(
             List<AccountPermissionController> accountPermissions =
                 command.Select(x => new AccountPermissionController(x))
                     .ToList();
-            if (!(await baseRepository.Merge(accountPermissions))?.Status ?? false)
+            if (!((await baseRepository.Merge(accountPermissions))?.Status ?? false))
             {
                 response.Data = false;
                 response.SetFail("Sync AccountPermissionControllers fail");
@@ -197,14 +197,14 @@ public class AccountPermissionService(
                 PartitionExceptionChanges(accountMask, permissionExceptions, controllerMap);
 
             if (permissionExceptionsNeedChange is { Count: > 0 })
-                if (!(await baseRepository.Merge(permissionExceptionsNeedChange))?.Status ?? false)
+                if (!((await baseRepository.Merge(permissionExceptionsNeedChange))?.Status ?? false))
                 {
                     response.SetFail("Add/Change AccountPermissionExceptions fail");
                     return;
                 }
 
             if (permissionExceptionsNeedDelete is { Count: > 0 })
-                if (!(await baseRepository.Delete(permissionExceptionsNeedDelete))?.Status ?? false)
+                if (!((await baseRepository.Delete(permissionExceptionsNeedDelete))?.Status ?? false))
                 {
                     response.SetFail("Delete AccountPermissionExceptions fail");
                     return;
@@ -340,11 +340,11 @@ public class AccountPermissionService(
         }
 
         if (permissionExceptionsNeedChange is { Count: > 0 })
-            if (!(await baseRepository.Merge(permissionExceptionsNeedChange))?.Status ?? false)
+            if (!((await baseRepository.Merge(permissionExceptionsNeedChange))?.Status ?? false))
                 return false;
 
         if (permissionExceptionsNeedDelete is { Count: > 0 })
-            if (!(await baseRepository.Delete(permissionExceptionsNeedDelete))?.Status ?? false)
+            if (!((await baseRepository.Delete(permissionExceptionsNeedDelete))?.Status ?? false))
                 return false;
 
         return await redisRepository.DeleteCachingPermissionExceptionsByAccountIds(

@@ -7,6 +7,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      - ASPNETCORE_ENVIRONMENT=Development
       - ASPNETCORE_URLS=http://0.0.0.0:14023
       - AccountServiceUrl=http://accountservice:40004
       - Cors:http://localhost:5500,http://localhost:5501
@@ -36,6 +37,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      - ASPNETCORE_ENVIRONMENT=Development
       - ASPNETCORE_URLS=http://+:40004
       - GeneralServiceUrl=http://generalservice:40000
       - IsUsePostgres=true
@@ -74,6 +76,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      - ASPNETCORE_ENVIRONMENT=Development
       - ASPNETCORE_URLS=http://+:40000
       - AccountServiceUrl=http://accountservice:40004
       - IsUsePostgres=true

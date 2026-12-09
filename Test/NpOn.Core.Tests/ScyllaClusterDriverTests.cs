@@ -10,18 +10,20 @@ using Common.Infrastructures.NpOn.CassandraExtCm.Connections;
 using Common.Infrastructures.NpOn.CassandraExtCm.Results;
 using MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
+using NpOn.Core.Tests.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
 
 namespace NpOn.Core.Tests;
 
 [Trait("Category", "Integration")]
+[Trait("Category", "IntegrationLive")]
 [Trait("Category", "IntegrationScylla")]
 public class ScyllaClusterDriverTests(ITestOutputHelper output)
 {
-    private const string ClusterHost = "127.0.0.1";
-    private const int ClusterPort = 9042;
-    private const string KeyspaceName = "scarlight";
+    private static string ClusterHost => LiveTestEndpoints.ScyllaHost;
+    private static int ClusterPort => LiveTestEndpoints.ScyllaPort;
+    private static string KeyspaceName => LiveTestEndpoints.ScyllaKeyspace;
 
     private CassandraConnectOption CreateOption()
     {
@@ -37,6 +39,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
     public async Task ScyllaDriver_ConnectAsync_ShouldEstablishValidClusterSession()
     {
         // Arrange
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
 
@@ -51,16 +54,17 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task ScyllaDriver_QueryAccounts_ShouldReturnRealRecordsFromScarlight()
+    public async Task ScyllaDriver_QueryAccounts_ShouldReturnRealRecordsFromCluster()
     {
         // Arrange
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
 
         var command = new NpOnDbCommand(
             EDb.Cassandra,
-            "SELECT id, username, password, full_name, email, phone_number, status FROM scarlight.acc_srv_account LIMIT 10;");
+            $"SELECT id, username, password, full_name, email, phone_number, status FROM {KeyspaceName}.acc_srv_account LIMIT 10;");
 
         // Act
         INpOnWrapperResult result = await driver.Execute(command);
@@ -72,7 +76,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
         Assert.NotNull(accounts);
         Assert.NotEmpty(accounts);
 
-        output.WriteLine($"[PASS] Doc thanh cong {accounts.Count} ban ghi tu bang scarlight.acc_srv_account");
+        output.WriteLine($"[PASS] Doc thanh cong {accounts.Count} ban ghi tu bang {KeyspaceName}.acc_srv_account");
         foreach (var acc in accounts.Take(3))
         {
             output.WriteLine($" - Account: Id={acc.Id}, Username={acc.UserName}, FullName={acc.FullName}, Phone={acc.PhoneNumber}, Status={acc.Status}");
@@ -85,6 +89,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
     public async Task ScyllaDriver_CrudOperations_ShouldSucceedOnCluster()
     {
         // Arrange
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
@@ -95,7 +100,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
         // 1. INSERT
         var insertCmd = new NpOnDbCommand(
             EDb.Cassandra,
-            "INSERT INTO scarlight.acc_srv_account (id, username, password, full_name, phone_number, status, created_at, updated_at) " +
+            $"INSERT INTO {KeyspaceName}.acc_srv_account (id, username, password, full_name, phone_number, status, created_at, updated_at) " +
             "VALUES (?, ?, ?, ?, ?, ?, toTimestamp(now()), toTimestamp(now()));",
             [
                 new NpOnDbCommandParam<ECassandraDbType>("id", testId, ECassandraDbType.Uuid),
@@ -113,7 +118,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
         // 2. SELECT BY ID
         var selectCmd = new NpOnDbCommand(
             EDb.Cassandra,
-            "SELECT id, username, password, full_name, phone_number, status FROM scarlight.acc_srv_account WHERE id = ?;",
+            $"SELECT id, username, password, full_name, phone_number, status FROM {KeyspaceName}.acc_srv_account WHERE id = ?;",
             [new NpOnDbCommandParam<ECassandraDbType>("id", testId, ECassandraDbType.Uuid)]);
 
         var selectResult = await driver.Execute(selectCmd);
@@ -127,7 +132,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
         // 3. UPDATE
         var updateCmd = new NpOnDbCommand(
             EDb.Cassandra,
-            "UPDATE scarlight.acc_srv_account SET full_name = ?, status = ? WHERE id = ?;",
+            $"UPDATE {KeyspaceName}.acc_srv_account SET full_name = ?, status = ? WHERE id = ?;",
             [
                 new NpOnDbCommandParam<ECassandraDbType>("full_name", "Test Agent AI Updated", ECassandraDbType.Text),
                 new NpOnDbCommandParam<ECassandraDbType>("status", (int)EAccountStatus.Unactive, ECassandraDbType.Int),
@@ -141,7 +146,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
         // 4. DELETE (Clean up)
         var deleteCmd = new NpOnDbCommand(
             EDb.Cassandra,
-            "DELETE FROM scarlight.acc_srv_account WHERE id = ?;",
+            $"DELETE FROM {KeyspaceName}.acc_srv_account WHERE id = ?;",
             [new NpOnDbCommandParam<ECassandraDbType>("id", testId, ECassandraDbType.Uuid)]);
 
         var deleteResult = await driver.Execute(deleteCmd);
@@ -155,19 +160,20 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
     public async Task ScyllaDriver_RealWorldPerformance_PointLookupBenchmark()
     {
         // Arrange
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
 
-        // 1. Lay danh sach 100 Account ID thuc te trong scarlight
-        var seedCmd = new NpOnDbCommand(EDb.Cassandra, "SELECT id, username, password FROM scarlight.acc_srv_account LIMIT 100;");
+        // 1. Lay danh sach 100 Account ID thuc te trong cluster
+        var seedCmd = new NpOnDbCommand(EDb.Cassandra, $"SELECT id, username, password FROM {KeyspaceName}.acc_srv_account LIMIT 100;");
         var seedResult = await driver.Execute(seedCmd);
         Assert.True(seedResult.Status);
         var sampleIds = seedResult.ToList<AccountRModel>()?.Select(a => a.Id).ToList();
         Assert.NotNull(sampleIds);
         Assert.NotEmpty(sampleIds);
 
-        output.WriteLine($"[INFO] Da lay {sampleIds.Count} ID mau tu scarlight de chay Point-Lookup Benchmark");
+        output.WriteLine($"[INFO] Da lay {sampleIds.Count} ID mau tu {KeyspaceName} de chay Point-Lookup Benchmark");
 
         // 2. Chay 1,000 Point-Lookup queries lien tuc
         const int iterations = 1000;
@@ -179,7 +185,7 @@ public class ScyllaClusterDriverTests(ITestOutputHelper output)
             var targetId = sampleIds[i % sampleIds.Count];
             var queryCmd = new NpOnDbCommand(
                 EDb.Cassandra,
-                "SELECT id, username, password, full_name, email, phone_number, status FROM scarlight.acc_srv_account WHERE id = ?;",
+                $"SELECT id, username, password, full_name, email, phone_number, status FROM {KeyspaceName}.acc_srv_account WHERE id = ?;",
                 [new NpOnDbCommandParam<ECassandraDbType>("id", targetId, ECassandraDbType.Uuid)]);
 
             var swQuery = Stopwatch.StartNew();

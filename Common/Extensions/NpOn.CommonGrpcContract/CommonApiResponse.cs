@@ -5,12 +5,13 @@ using ProtoBuf;
 
 namespace Common.Extensions.NpOn.CommonGrpcContract;
 
+[ProtoContract]
 public class CommonApiResponse
 {
     public CommonApiResponse()
     {
         ErrorMessages = new List<string>();
-        ServerTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
+        ServerTime = DateTime.UtcNow.ToString(CultureInfo.InvariantCulture);
         ServerTimeUtc = DateTime.UtcNow.ToString(CultureInfo.InvariantCulture);
     }
 
@@ -88,7 +89,7 @@ public class CommonApiResponse<T>
     public CommonApiResponse()
     {
         ErrorMessages = new List<string>();
-        ServerTime = DateTime.Now.ToString(CultureInfo.InvariantCulture);
+        ServerTime = DateTime.UtcNow.ToString(CultureInfo.InvariantCulture);
         ServerTimeUtc = DateTime.UtcNow.ToString(CultureInfo.InvariantCulture);
     }
 

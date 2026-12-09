@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
@@ -51,6 +50,9 @@ public static class BaseDomainExtensions
 
         foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
+            if (p.GetGetMethod(true) == null)
+                continue;
+
             var fa = p.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
             if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName))
             {
@@ -61,7 +63,7 @@ public static class BaseDomainExtensions
                     Member = p,
                     MemberType = p.PropertyType,
                     IsPrimaryKey = isPk,
-                    FastGetter = CompilePropertyGetter(type, p)
+                    FastGetter = DomainMetadataCache.CompileObjectGetter(type, p, unboxEnumsToUnderlying: true)
                 });
             }
         }
@@ -78,7 +80,7 @@ public static class BaseDomainExtensions
                     Member = f,
                     MemberType = f.FieldType,
                     IsPrimaryKey = isPk,
-                    FastGetter = CompileFieldGetter(type, f)
+                    FastGetter = DomainMetadataCache.CompileObjectGetter(type, f, unboxEnumsToUnderlying: true)
                 });
             }
         }
@@ -87,60 +89,6 @@ public static class BaseDomainExtensions
         meta.PrimaryKeys = fields.Where(f => f.IsPrimaryKey).ToList();
 
         return meta;
-    }
-
-    private static Func<object, object?> CompilePropertyGetter(Type type, PropertyInfo prop)
-    {
-        var getMethod = prop.GetGetMethod(true);
-        if (getMethod == null)
-        {
-            return instance => prop.GetValue(instance);
-        }
-
-        var dm = new DynamicMethod(
-            $"FastGet_{type.Name}_{prop.Name}",
-            typeof(object),
-            [typeof(object)],
-            type.Module,
-            true);
-
-        var il = dm.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_0);
-        if (type.IsValueType)
-            il.Emit(OpCodes.Unbox_Any, type);
-        else
-            il.Emit(OpCodes.Castclass, type);
-
-        il.Emit(OpCodes.Callvirt, getMethod);
-        if (prop.PropertyType.IsValueType)
-            il.Emit(OpCodes.Box, prop.PropertyType);
-
-        il.Emit(OpCodes.Ret);
-        return (Func<object, object?>)dm.CreateDelegate(typeof(Func<object, object?>));
-    }
-
-    private static Func<object, object?> CompileFieldGetter(Type type, FieldInfo field)
-    {
-        var dm = new DynamicMethod(
-            $"FastGet_{type.Name}_{field.Name}",
-            typeof(object),
-            [typeof(object)],
-            type.Module,
-            true);
-
-        var il = dm.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_0);
-        if (type.IsValueType)
-            il.Emit(OpCodes.Unbox_Any, type);
-        else
-            il.Emit(OpCodes.Castclass, type);
-
-        il.Emit(OpCodes.Ldfld, field);
-        if (field.FieldType.IsValueType)
-            il.Emit(OpCodes.Box, field.FieldType);
-
-        il.Emit(OpCodes.Ret);
-        return (Func<object, object?>)dm.CreateDelegate(typeof(Func<object, object?>));
     }
 
     public static (string CommandText, List<NpgsqlParameter> Parameters) ToPostgresParamsInsert(

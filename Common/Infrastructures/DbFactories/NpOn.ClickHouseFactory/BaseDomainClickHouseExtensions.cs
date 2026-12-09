@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -49,7 +50,7 @@ public static class BaseDomainClickHouseExtensions
 
     private static ClickHouseBulkSchema BuildBulkSchema(Type type)
     {
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>()
+        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>(inherit: true)
                         ?? throw new InvalidOperationException($"Type {type.Name} is missing [TableLoader] attribute.");
 
         var mappedMembers = GetFieldMappedMembers(type);
@@ -112,6 +113,27 @@ public static class BaseDomainClickHouseExtensions
                 Type underlying = Enum.GetUnderlyingType(memberType);
                 il.Emit(OpCodes.Box, underlying);
             }
+            else if (Nullable.GetUnderlyingType(memberType) is { IsEnum: true } nullableEnum)
+            {
+                LocalBuilder nullEnumLocal = il.DeclareLocal(memberType);
+                Label isNullLabel = il.DefineLabel();
+                Label doneLabel = il.DefineLabel();
+
+                il.Emit(OpCodes.Stloc, nullEnumLocal);
+                il.Emit(OpCodes.Ldloca, nullEnumLocal);
+                il.Emit(OpCodes.Call, memberType.GetProperty("HasValue")!.GetGetMethod()!);
+                il.Emit(OpCodes.Brfalse_S, isNullLabel);
+
+                il.Emit(OpCodes.Ldloca, nullEnumLocal);
+                il.Emit(OpCodes.Call, memberType.GetProperty("Value")!.GetGetMethod()!);
+                il.Emit(OpCodes.Box, Enum.GetUnderlyingType(nullableEnum));
+                il.Emit(OpCodes.Br_S, doneLabel);
+
+                il.MarkLabel(isNullLabel);
+                il.Emit(OpCodes.Ldnull);
+
+                il.MarkLabel(doneLabel);
+            }
             else if (memberType.IsValueType)
             {
                 il.Emit(OpCodes.Box, memberType);
@@ -134,117 +156,131 @@ public static class BaseDomainClickHouseExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
-        if (tableAttr == null) throw new Exception("Invalid table attribute");
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (string.IsNullOrWhiteSpace(meta.TableName))
+            throw new Exception("Invalid table attribute");
 
-        var mappedMembers = GetFieldMappedMembers(type);
-        if (mappedMembers.Count == 0)
+        if (meta.Fields.Count == 0)
             throw new Exception($"Type {type.Name} has no [Field] mapped members");
 
         int rowCount = domains.Count;
-        int colCount = mappedMembers.Count;
-        var rowValues = new object?[rowCount][];
+        int colCount = meta.Fields.Count;
+        var rowValues = ArrayPool<object?[]>.Shared.Rent(rowCount);
         var colHasValue = new bool[colCount];
         var rowHasValue = new bool[rowCount];
 
-        for (int i = 0; i < rowCount; i++)
+        try
         {
-            var values = new object?[colCount];
-            var domain = domains[i];
-
-            for (int c = 0; c < colCount; c++)
+            for (int i = 0; i < rowCount; i++)
             {
-                var (_, member, memberType) = mappedMembers[c];
-                var raw = GetMemberValue(member, domain);
-                values[c] = raw;
+                var values = ArrayPool<object?>.Shared.Rent(colCount);
+                rowValues[i] = values;
+                var domain = domains[i];
 
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType)))
+                for (int c = 0; c < colCount; c++)
                 {
-                    continue;
-                }
+                    var field = meta.Fields[c];
+                    var raw = field.FastGetter(domain);
+                    values[c] = raw;
 
-                colHasValue[c] = true;
-                rowHasValue[i] = true;
+                    if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType)))
+                    {
+                        continue;
+                    }
+
+                    colHasValue[c] = true;
+                    rowHasValue[i] = true;
+                }
             }
 
-            rowValues[i] = values;
-        }
+            var activeColIndices = new List<int>(colCount);
+            for (int c = 0; c < colCount; c++)
+            {
+                if (colHasValue[c])
+                    activeColIndices.Add(c);
+            }
 
-        var activeColIndices = new List<int>(colCount);
-        for (int c = 0; c < colCount; c++)
-        {
-            if (colHasValue[c])
-                activeColIndices.Add(c);
-        }
+            if (activeColIndices.Count == 0)
+                return (string.Empty, new List<INpOnDbCommandParam>());
 
-        if (activeColIndices.Count == 0)
-            return (string.Empty, new List<INpOnDbCommandParam>());
+            var parameters = new List<INpOnDbCommandParam>(rowCount * activeColIndices.Count);
+            var sql = new StringBuilder(rowCount * activeColIndices.Count * 10 + 128);
 
-        var parameters = new List<INpOnDbCommandParam>(rowCount * activeColIndices.Count);
-        var sql = new StringBuilder(rowCount * activeColIndices.Count * 10 + 128);
-
-        sql.Append("INSERT INTO ");
-        sql.Append(tableAttr.TableName);
-        sql.Append(" (");
-        for (int k = 0; k < activeColIndices.Count; k++)
-        {
-            if (k > 0) sql.Append(',');
-            sql.Append('"');
-            sql.Append(mappedMembers[activeColIndices[k]].ColumnName);
-            sql.Append('"');
-        }
-        sql.Append(") VALUES ");
-
-        bool firstRow = true;
-        for (int i = 0; i < rowCount; i++)
-        {
-            if (!rowHasValue[i]) continue;
-
-            if (!firstRow) sql.Append(", ");
-            firstRow = false;
-
-            sql.Append('(');
-            var values = rowValues[i];
+            sql.Append("INSERT INTO ");
+            sql.Append(meta.TableName);
+            sql.Append(" (");
             for (int k = 0; k < activeColIndices.Count; k++)
             {
                 if (k > 0) sql.Append(',');
-                int colIdx = activeColIndices[k];
-                var val = values[colIdx];
-                var memberType = mappedMembers[colIdx].MemberType;
-
-                if (val == null)
-                {
-                    if (memberType == typeof(string))
-                    {
-                        val = string.Empty;
-                    }
-                    else if (Nullable.GetUnderlyingType(memberType) != null || !memberType.IsValueType)
-                    {
-                        sql.Append("NULL");
-                        continue;
-                    }
-                    else
-                    {
-                        val = Activator.CreateInstance(memberType)!;
-                    }
-                }
-
-                string paramName = $"p_{i}_{k}";
-                sql.Append('@');
-                sql.Append(paramName);
-
-                parameters.Add(new NpOnDbCommandParam<EClickHouseDbType>
-                {
-                    ParamName = paramName,
-                    ParamValue = val,
-                    ParamType = EClickHouseDbType.Unknown
-                });
+                sql.Append('"');
+                sql.Append(meta.Fields[activeColIndices[k]].ColumnName);
+                sql.Append('"');
             }
-            sql.Append(')');
-        }
+            sql.Append(") VALUES ");
 
-        sql.Append(';');
-        return (sql.ToString(), parameters);
+            bool firstRow = true;
+            for (int i = 0; i < rowCount; i++)
+            {
+                if (!rowHasValue[i]) continue;
+
+                if (!firstRow) sql.Append(", ");
+                firstRow = false;
+
+                sql.Append('(');
+                var values = rowValues[i];
+                for (int k = 0; k < activeColIndices.Count; k++)
+                {
+                    if (k > 0) sql.Append(',');
+                    int colIdx = activeColIndices[k];
+                    var val = values[colIdx];
+                    var memberType = meta.Fields[colIdx].MemberType;
+
+                    if (val == null)
+                    {
+                        if (memberType == typeof(string))
+                        {
+                            val = string.Empty;
+                        }
+                        else if (Nullable.GetUnderlyingType(memberType) != null || !memberType.IsValueType)
+                        {
+                            sql.Append("NULL");
+                            continue;
+                        }
+                        else
+                        {
+                            val = Activator.CreateInstance(memberType)!;
+                        }
+                    }
+
+                    string paramName = $"p_{i}_{k}";
+                    sql.Append('@');
+                    sql.Append(paramName);
+
+                    parameters.Add(new NpOnDbCommandParam<EClickHouseDbType>
+                    {
+                        ParamName = paramName,
+                        ParamValue = val,
+                        ParamType = EClickHouseDbType.Unknown
+                    });
+                }
+                sql.Append(')');
+            }
+
+            sql.Append(';');
+            return (sql.ToString(), parameters);
+        }
+        finally
+        {
+            for (int i = 0; i < rowCount; i++)
+            {
+                if (rowValues[i] != null)
+                {
+                    ArrayPool<object?>.Shared.Return(rowValues[i], clearArray: true);
+                    rowValues[i] = null!;
+                }
+            }
+            ArrayPool<object?[]>.Shared.Return(rowValues, clearArray: true);
+        }
     }
 
     public static (string CommandText, List<INpOnDbCommandParam> Parameters) ToClickHouseParamsUpdate(
@@ -254,26 +290,25 @@ public static class BaseDomainClickHouseExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-        if (!pkMembers.Any()) throw new Exception($"Type {type.Name} has no primary key");
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0) throw new Exception($"Type {type.Name} has no primary key");
+        if (string.IsNullOrWhiteSpace(meta.TableName)) throw new Exception("Invalid table attribute");
 
-        var parameters = new List<INpOnDbCommandParam>();
-        var sql = new StringBuilder();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
+        var parameters = new List<INpOnDbCommandParam>(domains.Count * meta.Fields.Count);
+        var sql = new StringBuilder(domains.Count * meta.Fields.Count * 24);
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var setClauses = new List<string>();
+            var domain = domains[i];
+            var setClauses = new List<string>(meta.NonPrimaryKeyFields.Count);
 
-            foreach (var (colName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.NonPrimaryKeyFields.Count; f++)
             {
-                if (pkMembers.Any(pk => pk.ColumnName == colName)) continue;
+                var field = meta.NonPrimaryKeyFields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType))) continue;
 
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType))) continue;
-
-                string paramName = $"v_{i}_{colName.Replace(" ", "_")}";
+                string paramName = $"v_{i}_{field.ColumnName.Replace(" ", "_")}";
                 parameters.Add(new NpOnDbCommandParam<EClickHouseDbType>
                 {
                     ParamName = paramName,
@@ -281,17 +316,17 @@ public static class BaseDomainClickHouseExtensions
                     ParamType = EClickHouseDbType.Unknown
                 });
 
-                setClauses.Add($"\"{colName}\" = @{paramName}");
+                setClauses.Add($"\"{field.ColumnName}\" = @{paramName}");
             }
 
             if (setClauses.Count == 0) continue;
 
-            var pkConditions = new List<string>();
-            for (int j = 0; j < pkMembers.Count; j++)
+            var pkConditions = new List<string>(meta.PrimaryKeys.Count);
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var pkMember = pkMembers[j];
+                var pkMember = meta.PrimaryKeys[j];
                 string pkParamName = $"pk_{i}_{j}";
-                var pkVal = GetMemberValue(pkMember.Member, domains[i]);
+                var pkVal = pkMember.FastGetter(domain);
                 if (pkVal == null) throw new Exception($"Primary key for {pkMember.ColumnName} cannot be null");
 
                 parameters.Add(new NpOnDbCommandParam<EClickHouseDbType>
@@ -304,7 +339,7 @@ public static class BaseDomainClickHouseExtensions
             }
 
             // ClickHouse Mutation Syntax
-            sql.Append($"ALTER TABLE {tableAttr!.TableName} UPDATE {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", pkConditions)}; ");
+            sql.Append($"ALTER TABLE {meta.TableName} UPDATE {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", pkConditions)}; ");
         }
 
         return (sql.ToString(), parameters);
@@ -313,7 +348,6 @@ public static class BaseDomainClickHouseExtensions
     public static (string CommandText, List<INpOnDbCommandParam> Parameters) ToClickHouseParamsMerge(
         this List<BaseDomain> domains, bool isUseDefaultWhenNull = false)
     {
-        // For ClickHouse, Merge is implemented as Insert (Upsert behavior in ReplacingMergeTree etc.)
         return ToClickHouseParamsInsert(domains, isUseDefaultWhenNull);
     }
 
@@ -323,23 +357,21 @@ public static class BaseDomainClickHouseExtensions
         if (domains == null || domains.Count == 0) throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0) throw new Exception($"Type {type.Name} has no primary key");
+        if (string.IsNullOrWhiteSpace(meta.TableName)) throw new Exception("Invalid table attribute");
 
-        if (!pkMembers.Any()) throw new Exception($"Type {type.Name} has no primary key");
-
-        var parameters = new List<INpOnDbCommandParam>();
-        var sql = new StringBuilder();
+        var parameters = new List<INpOnDbCommandParam>(domains.Count * meta.PrimaryKeys.Count);
+        var sql = new StringBuilder(domains.Count * 48);
 
         foreach (var domain in domains)
         {
-            var pkConditions = new List<string>();
-            for (int j = 0; j < pkMembers.Count; j++)
+            var pkConditions = new List<string>(meta.PrimaryKeys.Count);
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var pkMember = pkMembers[j];
+                var pkMember = meta.PrimaryKeys[j];
                 string pkParamName = $"pk_{parameters.Count}";
-                var raw = GetMemberValue(pkMember.Member, domain);
+                var raw = pkMember.FastGetter(domain);
                 if (raw == null) continue;
 
                 parameters.Add(new NpOnDbCommandParam<EClickHouseDbType>
@@ -351,10 +383,9 @@ public static class BaseDomainClickHouseExtensions
                 pkConditions.Add($"\"{pkMember.ColumnName}\" = @{pkParamName}");
             }
 
-            if (pkConditions.Any())
+            if (pkConditions.Count > 0)
             {
-                // ClickHouse Mutation Syntax
-                sql.Append($"ALTER TABLE {tableAttr!.TableName} DELETE WHERE {string.Join(" AND ", pkConditions)}; ");
+                sql.Append($"ALTER TABLE {meta.TableName} DELETE WHERE {string.Join(" AND ", pkConditions)}; ");
             }
         }
 
@@ -366,6 +397,8 @@ public static class BaseDomainClickHouseExtensions
         var list = new List<(string, MemberInfo, Type)>();
         foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
+            if (p.GetGetMethod(nonPublic: true) == null)
+                continue;
             var fa = p.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
             if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName)) list.Add((fa.FieldName, p, p.PropertyType));
         }
@@ -376,8 +409,6 @@ public static class BaseDomainClickHouseExtensions
         }
         return list;
     }
-
-    private static object? GetMemberValue(MemberInfo member, object instance) => member switch { PropertyInfo pi => pi.GetValue(instance), FieldInfo fi => fi.GetValue(instance), _ => null };
 
     private static bool IsDefaultValue(object value, Type type)
     {

@@ -48,13 +48,32 @@
     <PackageReference Include="NpOn.MinIoExtCm" />
     <PackageReference Include="NpOn.SqliteExtCm" />
     <PackageReference Include="NpOn.DuckDbExtCm" />
+    <PackageReference Include="NpOn.DuckDbFactory" />
+    <PackageReference Include="NpOn.GenericDbFactory" />
+    <PackageReference Include="NpOn.MongoDbFactory" />
     <PackageReference Include="NpOn.MqttExtCm" />
     <PackageReference Include="NpOn.NatsExtCm" />
+    <PackageReference Include="NpOn.Sso.Proto" />
+    <PackageReference Include="NpOn.Migration.Proto" />
+    <PackageReference Include="NpOn.IMigrationService" />
+    <PackageReference Include="NpOn.IAccountService" />
+    <PackageReference Include="NpOn.IGeneralService" />
+    <PackageReference Include="NpOn.ITrackerService" />
+    <PackageReference Include="NpOn.CommonHttpApplication" />
+    <PackageReference Include="NpOn.CommonApplication" />
+    <PackageReference Include="NpOn.AddGrpcAppExtUse" />
+    <PackageReference Include="NpOn.BaseDbFactory" />
+    <PackageReference Include="NpOn.CommonScope" />
+    <PackageReference Include="NpOn.CommonBaseDomain" />
+    <PackageReference Include="NpOn.CommonEnums" />
+    <PackageReference Include="NpOn.CommonGrpcContract" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\Controllers\NpOn.SSO\NpOn.SSO.csproj" />
     <ProjectReference Include="..\..\MicroServices\Account\Service\NpOn.AccountService\NpOn.AccountService.csproj" />
     <ProjectReference Include="..\..\MicroServices\General\Service\NpOn.GeneralService\NpOn.GeneralService.csproj" />
+    <ProjectReference Include="..\..\MicroServices\Migration\NpOn.MigrationService\NpOn.MigrationService.csproj" />
     <ProjectReference Include="..\..\MicroServices\Tracker\Service\NpOn.TrackerService\NpOn.TrackerService.csproj" />
   </ItemGroup>
 

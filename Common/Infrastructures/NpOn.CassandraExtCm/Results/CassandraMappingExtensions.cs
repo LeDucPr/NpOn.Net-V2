@@ -17,7 +17,8 @@ public static class CassandraMappingExtensions
         IReadOnlyDictionary<string, NpOnColumnSchemaInfo> schemaMap,
         IReadOnlyDictionary<string, int> nameToIndexMap)
     {
-        var cacheKey = string.Join(";", schemaMap.Values.Select(s => $"{s.ColumnName}:{s.DataType.FullName}:{s.IsPrimaryKey}"));
+        var cacheKey = string.Join(";", schemaMap.Values.Select(s =>
+            $"{s.ColumnName}@{(nameToIndexMap.TryGetValue(s.ColumnName, out int idx) ? idx : -1)}:{s.DataType.FullName}:{s.ProviderDataTypeName}:{s.IsPrimaryKey}"));
         return RowMapperCache.GetOrAdd(cacheKey, _ => CreateRowMapper(schemaMap, nameToIndexMap));
     }
 
@@ -26,13 +27,17 @@ public static class CassandraMappingExtensions
         IReadOnlyDictionary<string, NpOnColumnSchemaInfo> schemaMap,
         IReadOnlyDictionary<string, int> nameToIndexMap)
     {
-        var cacheKey = $"{columnName};{string.Join(";", schemaMap.Values.Select(s => $"{s.ColumnName}:{s.DataType.FullName}"))}";
+        int targetIdx = nameToIndexMap.TryGetValue(columnName, out int ci) ? ci : -1;
+        var cacheKey = $"{columnName}@{targetIdx};{string.Join(";", schemaMap.Values.Select(s => $"{s.ColumnName}@{(nameToIndexMap.TryGetValue(s.ColumnName, out int idx) ? idx : -1)}:{s.DataType.FullName}:{s.ProviderDataTypeName}:{s.IsPrimaryKey}"))}";
         return ColumnMapperCache.GetOrAdd(cacheKey, _ => CreateColumnMapper(columnName, schemaMap, nameToIndexMap));
     }
 
     public static Func<Row, object[]> GetOrCreateArrayRowMapper(IReadOnlyList<NpOnColumnSchemaInfo> orderedSchemas, MethodInfo? normalizerMethod = null)
     {
-        var cacheKey = string.Join(";", orderedSchemas.Select(s => $"{s.ColumnName}:{s.DataType.FullName}"));
+        string normKey = normalizerMethod == null
+            ? "none"
+            : $"{normalizerMethod.DeclaringType?.FullName}.{normalizerMethod.Name}";
+        var cacheKey = $"{normKey};{string.Join(";", orderedSchemas.Select((s, i) => $"{i}:{s.ColumnName}:{s.DataType.FullName}:{s.ProviderDataTypeName}:{s.IsPrimaryKey}"))}";
         return ArrayRowMapperCache.GetOrAdd(cacheKey, _ => CreateArrayRowMapper(orderedSchemas, normalizerMethod));
     }
 
@@ -179,6 +184,7 @@ public static class CassandraMappingExtensions
 
         var il = dynamicMethod.GetILGenerator();
 
+        var isNullMethod = typeof(Row).GetMethod(nameof(Row.IsNull), [typeof(string)]);
         var getValueMethod = typeof(Row).GetMethod(nameof(Row.GetValue), [typeof(Type), typeof(string)]);
         var getTypeFromHandle = typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle), [typeof(RuntimeTypeHandle)]);
 
@@ -191,21 +197,29 @@ public static class CassandraMappingExtensions
         for (int i = 0; i < orderedSchemas.Count; i++)
         {
             var schemaInfo = orderedSchemas[i];
+            var isNullLabel = il.DefineLabel();
+            var storeLabel = il.DefineLabel();
 
             il.Emit(OpCodes.Ldloc, values);
             il.Emit(OpCodes.Ldc_I4, i);
 
             il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldstr, schemaInfo.ColumnName);
+            if (isNullMethod != null) il.Emit(OpCodes.Callvirt, isNullMethod);
+            il.Emit(OpCodes.Brtrue_S, isNullLabel);
 
+            il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldtoken, schemaInfo.DataType);
             if (getTypeFromHandle != null) il.Emit(OpCodes.Call, getTypeFromHandle);
-
             il.Emit(OpCodes.Ldstr, schemaInfo.ColumnName);
-
             if (getValueMethod != null) il.Emit(OpCodes.Callvirt, getValueMethod);
-
             if (normalizerMethod != null) il.Emit(OpCodes.Call, normalizerMethod);
+            il.Emit(OpCodes.Br_S, storeLabel);
 
+            il.MarkLabel(isNullLabel);
+            il.Emit(OpCodes.Ldnull);
+
+            il.MarkLabel(storeLabel);
             il.Emit(OpCodes.Stelem_Ref);
         }
 

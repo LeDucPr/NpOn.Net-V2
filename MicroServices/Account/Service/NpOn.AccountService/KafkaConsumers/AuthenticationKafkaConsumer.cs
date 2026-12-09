@@ -6,7 +6,7 @@ using MicroServices.Account.Service.NpOn.IAccountService;
 namespace MicroServices.Account.Service.NpOn.AccountService.KafkaConsumers;
 
 public class AccountSaveLoginKafkaConsumer(
-    IAuthenticationService authenticationService,
+    IServiceScopeFactory scopeFactory,
     IKafkaTopic kafkaTopic,
     ILogger<AccountSaveLoginKafkaConsumer> logger,
     bool autoAck = true
@@ -14,7 +14,16 @@ public class AccountSaveLoginKafkaConsumer(
 {
     public override void AddHandler()
     {
-        Handler = async (message)
-            => await authenticationService.SaveLogin(message);
+        Handler = async (message) =>
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var authenticationService = scope.ServiceProvider.GetRequiredService<IAuthenticationService>();
+            var response = await authenticationService.SaveLogin(message).ConfigureAwait(false);
+            if (!response.Status)
+            {
+                throw new InvalidOperationException(
+                    $"AccountSaveLoginKafkaConsumer failed: {string.Join("; ", response.ErrorMessages ?? [])}");
+            }
+        };
     }
 }

@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Xunit;
 
 namespace NpOn.Core.Tests;
@@ -176,6 +177,33 @@ public class SecurityHardeningTests
     }
 
     [Fact]
+    public void CommonProgram_ResolveAndValidateInterServiceSecret_EnforcesNonDefaultOutsideDevelopment()
+    {
+        // Non-Development environments (Staging, Production, unset) must reject null, whitespace, and default placeholder.
+        Assert.Throws<InvalidOperationException>(() =>
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: false, interServiceSecret: null));
+        Assert.Throws<InvalidOperationException>(() =>
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: false, interServiceSecret: ""));
+        Assert.Throws<InvalidOperationException>(() =>
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: false, interServiceSecret: "   "));
+        Assert.Throws<InvalidOperationException>(() =>
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: false, InterServiceTokenService.DefaultDevPlaceholderSecret));
+
+        const string customSecret = "Prod-Secret-Key-At-Least-32-Chars-Strong-Value!";
+        Assert.Equal(
+            customSecret,
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: false, customSecret));
+
+        // Development allows fallback to default placeholder for local DX.
+        Assert.Equal(
+            InterServiceTokenService.DefaultDevPlaceholderSecret,
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: true, interServiceSecret: null));
+        Assert.Equal(
+            InterServiceTokenService.DefaultDevPlaceholderSecret,
+            CommonProgram.ResolveAndValidateInterServiceSecret(isDevelopment: true, InterServiceTokenService.DefaultDevPlaceholderSecret));
+    }
+
+    [Fact]
     public async Task RateLimiter_AuthStrictPolicy_Enforces10ReqPerMin_AndReturns429WithRetryAfter()
     {
         var builder = WebApplication.CreateBuilder();
@@ -226,7 +254,10 @@ public class SecurityHardeningTests
         Assert.DoesNotContain("Password=yugabyte", built, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("User Id=yugabyte", built, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Host=10.0.0.1:5433,10.0.0.2:5433;", built);
-        Assert.Contains("Load Balance=true;", built);
+        Assert.Contains("Load Balance Hosts=true;", built);
+        Assert.True(new NpgsqlConnectionStringBuilder(built).LoadBalanceHosts);
+        string hardened = YugaByteDriver.HardenConnectionString(built);
+        Assert.True(new NpgsqlConnectionStringBuilder(hardened).LoadBalanceHosts);
 
         // Missing connection string -> InvalidOperationException
         var emptyOption = new YugaByteConnectOption().SetConnectionString("");

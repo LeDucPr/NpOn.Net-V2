@@ -1,9 +1,6 @@
 using System.Data;
-using System.Reflection;
 using System.Text;
 using Common.Extensions.NpOn.CommonBaseDomain;
-using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
-using Common.Extensions.NpOn.HandleFlow.Attributes;
 using Common.Infrastructures.NpOn.MssqlExtCm.Results;
 using Microsoft.Data.SqlClient;
 
@@ -18,32 +15,34 @@ public static class BaseDomainMssqlExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
-        if (tableAttr == null) throw new Exception("Invalid table attribute");
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (string.IsNullOrWhiteSpace(meta.TableName))
+            throw new Exception("Invalid table attribute");
 
-        var mappedMembers = GetFieldMappedMembers(type);
-        if (mappedMembers.Count == 0)
+        if (meta.Fields.Count == 0)
             throw new Exception($"Type {type.Name} has no [Field] mapped members");
 
-        var parameters = new List<SqlParameter>();
-        var sql = new StringBuilder();
+        var parameters = new List<SqlParameter>(domains.Count * meta.Fields.Count);
+        var sql = new StringBuilder(domains.Count * meta.Fields.Count * 20);
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var cols = new List<string>();
-            var paramNames = new List<string>();
+            var domain = domains[i];
+            var cols = new List<string>(meta.Fields.Count);
+            var paramNames = new List<string>(meta.Fields.Count);
 
-            foreach (var (columnName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.Fields.Count; f++)
             {
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType)))
+                var field = meta.Fields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType)))
                 {
                     continue;
                 }
 
                 var (paramValue, sqlDbType) = MssqlUtils.NormalizeForMssql(raw);
                 string param = $"@p_{i}_{cols.Count}";
-                cols.Add($"[{columnName}]");
+                cols.Add($"[{field.ColumnName}]");
                 paramNames.Add(param);
 
                 var p = new SqlParameter(param, paramValue ?? DBNull.Value);
@@ -53,7 +52,7 @@ public static class BaseDomainMssqlExtensions
 
             if (cols.Count == 0) continue;
 
-            sql.Append($"INSERT INTO [{tableAttr.TableName}] ({string.Join(",", cols)}) VALUES ({string.Join(",", paramNames)});");
+            sql.Append($"INSERT INTO [{meta.TableName}] ({string.Join(",", cols)}) VALUES ({string.Join(",", paramNames)});");
         }
 
         return (sql.ToString(), parameters);
@@ -66,42 +65,43 @@ public static class BaseDomainMssqlExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-        if (!pkMembers.Any()) throw new Exception($"Type {type.Name} has no primary key");
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0)
+            throw new Exception($"Type {type.Name} has no primary key");
+        if (string.IsNullOrWhiteSpace(meta.TableName))
+            throw new Exception("Invalid table attribute");
 
-        var parameters = new List<SqlParameter>();
-        var sql = new StringBuilder();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
+        var parameters = new List<SqlParameter>(domains.Count * meta.Fields.Count);
+        var sql = new StringBuilder(domains.Count * meta.Fields.Count * 20);
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var setClauses = new List<string>();
+            var domain = domains[i];
+            var setClauses = new List<string>(meta.NonPrimaryKeyFields.Count);
 
-            foreach (var (colName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.NonPrimaryKeyFields.Count; f++)
             {
-                if (pkMembers.Any(pk => pk.ColumnName == colName)) continue;
-
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType))) continue;
+                var field = meta.NonPrimaryKeyFields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType))) continue;
 
                 var (val, sqlType) = MssqlUtils.NormalizeForMssql(raw);
-                string param = $"@v_{i}_{colName.Replace(" ", "_")}";
+                string param = $"@v_{i}_{field.ColumnName.Replace(" ", "_")}";
                 var p = new SqlParameter(param, val ?? DBNull.Value);
                 if (sqlType != SqlDbType.Variant) p.SqlDbType = sqlType;
                 parameters.Add(p);
 
-                setClauses.Add($"[{colName}] = {param}");
+                setClauses.Add($"[{field.ColumnName}] = {param}");
             }
 
             if (setClauses.Count == 0) continue;
 
-            var pkConditions = new List<string>();
-            for (int j = 0; j < pkMembers.Count; j++)
+            var pkConditions = new List<string>(meta.PrimaryKeys.Count);
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var pkMember = pkMembers[j];
+                var pkMember = meta.PrimaryKeys[j];
                 string pkParam = $"@pk_{i}_{j}";
-                var pkVal = GetMemberValue(pkMember.Member, domains[i]);
+                var pkVal = pkMember.FastGetter(domain);
                 if (pkVal == null) throw new Exception($"Primary key for {pkMember.ColumnName} cannot be null");
 
                 var (pkValue, pkType) = MssqlUtils.NormalizeForMssql(pkVal);
@@ -111,7 +111,7 @@ public static class BaseDomainMssqlExtensions
                 pkConditions.Add($"[{pkMember.ColumnName}] = {pkParam}");
             }
 
-            sql.Append($"UPDATE [{tableAttr!.TableName}] SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", pkConditions)};");
+            sql.Append($"UPDATE [{meta.TableName}] SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", pkConditions)};");
         }
 
         return (sql.ToString(), parameters);
@@ -123,43 +123,45 @@ public static class BaseDomainMssqlExtensions
         if (domains == null || domains.Count == 0) throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-        
-        var parameters = new List<SqlParameter>();
-        var sql = new StringBuilder();
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (string.IsNullOrWhiteSpace(meta.TableName))
+            throw new Exception("Invalid table attribute");
+
+        var parameters = new List<SqlParameter>(domains.Count * meta.Fields.Count);
+        var sql = new StringBuilder(domains.Count * meta.Fields.Count * 24);
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var allCols = new List<string>();
-            var allParams = new List<string>();
-            var updateSets = new List<string>();
-            var matchConditions = new List<string>();
+            var domain = domains[i];
+            var allCols = new List<string>(meta.Fields.Count);
+            var allParams = new List<string>(meta.Fields.Count);
+            var updateSets = new List<string>(meta.NonPrimaryKeyFields.Count);
+            var matchConditions = new List<string>(meta.PrimaryKeys.Count);
 
-            foreach (var (colName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.Fields.Count; f++)
             {
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType))) continue;
+                var field = meta.Fields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType))) continue;
 
                 var (val, sqlType) = MssqlUtils.NormalizeForMssql(raw);
-                string param = $"@m_{i}_{colName.Replace(" ", "_")}";
+                string param = $"@m_{i}_{field.ColumnName.Replace(" ", "_")}";
                 var p = new SqlParameter(param, val ?? DBNull.Value);
                 if (sqlType != SqlDbType.Variant) p.SqlDbType = sqlType;
                 parameters.Add(p);
 
-                allCols.Add($"[{colName}]");
+                allCols.Add($"[{field.ColumnName}]");
                 allParams.Add(param);
 
-                if (pkMembers.Any(pk => pk.ColumnName == colName))
-                    matchConditions.Add($"target.[{colName}] = {param}");
+                if (field.IsPrimaryKey)
+                    matchConditions.Add($"target.[{field.ColumnName}] = {param}");
                 else
-                    updateSets.Add($"target.[{colName}] = {param}");
+                    updateSets.Add($"target.[{field.ColumnName}] = {param}");
             }
 
             if (matchConditions.Count == 0) continue;
 
-            sql.AppendLine($"MERGE INTO [{tableAttr!.TableName}] AS target");
+            sql.AppendLine($"MERGE INTO [{meta.TableName}] AS target");
             sql.AppendLine($"USING (SELECT 1 as dual) AS source ON ({string.Join(" AND ", matchConditions)})");
             if (updateSets.Count > 0)
             {
@@ -177,23 +179,24 @@ public static class BaseDomainMssqlExtensions
         if (domains == null || domains.Count == 0) throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var tableAttr = type.GetCustomAttribute<TableLoaderAttribute>();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (string.IsNullOrWhiteSpace(meta.TableName))
+            throw new Exception("Invalid table attribute");
 
-        var parameters = new List<SqlParameter>();
-        var sql = new StringBuilder();
-        sql.Append($"DELETE FROM [{tableAttr!.TableName}] WHERE ");
+        var parameters = new List<SqlParameter>(domains.Count * meta.PrimaryKeys.Count);
+        var sql = new StringBuilder(domains.Count * 32);
+        sql.Append($"DELETE FROM [{meta.TableName}] WHERE ");
 
-        var orClauses = new List<string>();
+        var orClauses = new List<string>(domains.Count);
         for (int i = 0; i < domains.Count; i++)
         {
-            var pkConditions = new List<string>();
-            for (int j = 0; j < pkMembers.Count; j++)
+            var domain = domains[i];
+            var pkConditions = new List<string>(meta.PrimaryKeys.Count);
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var pkMember = pkMembers[j];
+                var pkMember = meta.PrimaryKeys[j];
                 string pkParam = $"@d_{i}_{j}";
-                var raw = GetMemberValue(pkMember.Member, domains[i]);
+                var raw = pkMember.FastGetter(domain);
                 if (raw == null) continue;
 
                 var (val, sqlType) = MssqlUtils.NormalizeForMssql(raw);
@@ -202,30 +205,12 @@ public static class BaseDomainMssqlExtensions
                 parameters.Add(p);
                 pkConditions.Add($"[{pkMember.ColumnName}] = {pkParam}");
             }
-            if (pkConditions.Any()) orClauses.Add($"({string.Join(" AND ", pkConditions)})");
+            if (pkConditions.Count > 0) orClauses.Add($"({string.Join(" AND ", pkConditions)})");
         }
 
         sql.Append(string.Join(" OR ", orClauses));
         return (sql.ToString(), parameters);
     }
-
-    private static List<(string ColumnName, MemberInfo Member, Type MemberType)> GetFieldMappedMembers(Type type)
-    {
-        var list = new List<(string, MemberInfo, Type)>();
-        foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var fa = p.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
-            if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName)) list.Add((fa.FieldName, p, p.PropertyType));
-        }
-        foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var fa = f.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
-            if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName)) list.Add((fa.FieldName, f, f.FieldType));
-        }
-        return list;
-    }
-
-    private static object? GetMemberValue(MemberInfo member, object instance) => member switch { PropertyInfo pi => pi.GetValue(instance), FieldInfo fi => fi.GetValue(instance), _ => null };
 
     private static bool IsDefaultValue(object value, Type type)
     {

@@ -150,7 +150,7 @@ public class RabbitMqProducer : IRabbitMqProducer, IDisposable
             {
                 if (channel != null)
                 {
-                    _rabbitMqConnection.ReturnPublishChannel(channel);
+                    await _rabbitMqConnection.ReturnPublishChannelAsync(channel).ConfigureAwait(false);
                 }
             }
         }

@@ -100,6 +100,7 @@ public class SqliteAllTypesRModel : NpOnBaseGrpcObject
 #endregion
 
 [Collection("DriverGcBenchmarks")]
+[Trait("Category", "IntegrationInProc")]
 public class SqliteDriverExhaustiveTests(ITestOutputHelper output)
 {
     [Fact]

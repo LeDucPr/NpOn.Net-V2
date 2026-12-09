@@ -10,7 +10,10 @@ namespace Common.Extensions.NpOn.CommonDb.Connections;
 
 public abstract class NpOnDbDriver : INpOnDbDriver, IAsyncDisposable
 {
-    private bool _disposed = false;
+    private const int NotDisposedState = 0;
+    private const int DisposedState = 1;
+
+    private int _disposedState = NotDisposedState;
     private long _createdUtcTicks = DateTime.UtcNow.Ticks;
     private long _lastUsedUtcTicks = DateTime.UtcNow.Ticks;
 
@@ -101,7 +104,7 @@ public abstract class NpOnDbDriver : INpOnDbDriver, IAsyncDisposable
 
     protected virtual async ValueTask DisposeAsyncCore()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposedState, DisposedState) != NotDisposedState)
         {
             return;
         }
@@ -112,13 +115,12 @@ public abstract class NpOnDbDriver : INpOnDbDriver, IAsyncDisposable
             _idleTimer = null;
         }
 
-        await DisconnectAsync();
-        _disposed = true;
+        await DisconnectAsync().ConfigureAwait(false);
     }
 
 
     public virtual Task<bool> IsAliveAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult(IsValidSession && !_disposed);
+        => Task.FromResult(IsValidSession && Volatile.Read(ref _disposedState) == NotDisposedState);
 
 
     protected virtual Task<INpOnDbTransaction> CreateTransaction(CancellationToken cancellationToken = default)

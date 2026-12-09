@@ -11,7 +11,7 @@ public class ZeroMqResultSetWrapper : NpOnWrapperResult, INpOnRowWrapper, INpOnT
     private string? _payload;
 
     public string? Payload => _payload;
-    public string? ErrorMessage { get; set; }
+    public new string? ErrorMessage { get; set; }
 
     // Delegate to return this object to the pool
     public Action<ZeroMqResultSetWrapper>? ReturnToPool { get; set; }

@@ -103,7 +103,7 @@ public static partial class NpOnWrapperResultExtensions
 
     private static Func<NpOnDataPage, int, T> GetOrCreatePageMapper<T>(IReadOnlyDictionary<string, int> nameToIndexMap, IReadOnlyList<INpOnBlock> blocks) where T : class
     {
-        var schemaKey = $"{typeof(T).FullName}#Page#" + string.Join(";", nameToIndexMap.OrderBy(k => k.Value).Select(k => $"{k.Key}:{k.Value}:{blocks[k.Value].ClrType.Name}"));
+        var schemaKey = $"{typeof(T).FullName}#Page#" + string.Join(";", nameToIndexMap.OrderBy(k => k.Value).Select(k => $"{k.Key}:{k.Value}:{blocks[k.Value].GetType().Name}:{blocks[k.Value].ClrType.Name}"));
         return (Func<NpOnDataPage, int, T>)PageMapperCache.GetOrAdd(schemaKey, _ => CreatePageObjectMapper<T>(nameToIndexMap, blocks));
     }
 
@@ -137,6 +137,8 @@ public static partial class NpOnWrapperResultExtensions
 
         var getBlocksMethod = typeof(NpOnDataPage).GetProperty(nameof(NpOnDataPage.Blocks))!.GetMethod!;
         var getBlockItemMethod = typeof(IReadOnlyList<INpOnBlock>).GetMethod("get_Item")!;
+        var getTypeFromHandleMethod = typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle), [typeof(RuntimeTypeHandle)])!;
+        var convertDbValueMethod = typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!;
 
         foreach (var (propertyName, columnName) in fieldMap)
         {
@@ -175,11 +177,7 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem_I8);
-                if (Nullable.GetUnderlyingType(propType) != null)
-                {
-                    var nullableCtor = propType.GetConstructor([typeof(long)])!;
-                    il.Emit(OpCodes.Newobj, nullableCtor);
-                }
+                EmitConvertPageBlockValue(il, typeof(long), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else if (blockType == typeof(Int32Block))
             {
@@ -187,11 +185,7 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem_I4);
-                if (Nullable.GetUnderlyingType(propType) != null)
-                {
-                    var nullableCtor = propType.GetConstructor([underlyingType])!;
-                    il.Emit(OpCodes.Newobj, nullableCtor);
-                }
+                EmitConvertPageBlockValue(il, typeof(int), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else if (blockType == typeof(DoubleBlock))
             {
@@ -199,11 +193,7 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem_R8);
-                if (Nullable.GetUnderlyingType(propType) != null)
-                {
-                    var nullableCtor = propType.GetConstructor([typeof(double)])!;
-                    il.Emit(OpCodes.Newobj, nullableCtor);
-                }
+                EmitConvertPageBlockValue(il, typeof(double), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else if (blockType == typeof(GuidBlock))
             {
@@ -211,11 +201,7 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem, typeof(Guid));
-                if (Nullable.GetUnderlyingType(propType) != null)
-                {
-                    var nullableCtor = propType.GetConstructor([typeof(Guid)])!;
-                    il.Emit(OpCodes.Newobj, nullableCtor);
-                }
+                EmitConvertPageBlockValue(il, typeof(Guid), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else if (blockType == typeof(DateTimeBlock))
             {
@@ -223,11 +209,7 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem, typeof(DateTime));
-                if (Nullable.GetUnderlyingType(propType) != null)
-                {
-                    var nullableCtor = propType.GetConstructor([typeof(DateTime)])!;
-                    il.Emit(OpCodes.Newobj, nullableCtor);
-                }
+                EmitConvertPageBlockValue(il, typeof(DateTime), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else if (blockType == typeof(BooleanBlock))
             {
@@ -235,11 +217,7 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem_U1);
-                if (Nullable.GetUnderlyingType(propType) != null)
-                {
-                    var nullableCtor = propType.GetConstructor([typeof(bool)])!;
-                    il.Emit(OpCodes.Newobj, nullableCtor);
-                }
+                EmitConvertPageBlockValue(il, typeof(bool), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else if (blockType == typeof(StringBlock))
             {
@@ -247,14 +225,15 @@ public static partial class NpOnWrapperResultExtensions
                 il.Emit(OpCodes.Ldfld, bufferField);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldelem_Ref);
+                EmitConvertPageBlockValue(il, typeof(string), propType, underlyingType, getTypeFromHandleMethod, convertDbValueMethod);
             }
             else // ObjectBlock or fallback
             {
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Callvirt, typeof(INpOnBlock).GetMethod(nameof(INpOnBlock.GetObject))!);
                 il.Emit(OpCodes.Ldtoken, propType);
-                il.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!);
-                il.Emit(OpCodes.Call, typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!);
+                il.Emit(OpCodes.Call, getTypeFromHandleMethod);
+                il.Emit(OpCodes.Call, convertDbValueMethod);
                 if (propType.IsValueType)
                     il.Emit(OpCodes.Unbox_Any, propType);
                 else
@@ -269,6 +248,141 @@ public static partial class NpOnWrapperResultExtensions
         il.Emit(OpCodes.Ret);
 
         return (Func<NpOnDataPage, int, T>)dynamicMethod.CreateDelegate(typeof(Func<NpOnDataPage, int, T>));
+    }
+
+    private static void EmitConvertPageBlockValue(
+        ILGenerator il,
+        Type blockRawType,
+        Type propType,
+        Type underlyingType,
+        MethodInfo getTypeFromHandleMethod,
+        MethodInfo convertDbValueMethod)
+    {
+        bool isNullableProp = Nullable.GetUnderlyingType(propType) != null;
+
+        if (propType == typeof(object))
+        {
+            if (blockRawType.IsValueType)
+                il.Emit(OpCodes.Box, blockRawType);
+            return;
+        }
+
+        // Exact zero-allocation, zero-boxing fast path
+        if (underlyingType == blockRawType)
+        {
+            if (isNullableProp)
+                il.Emit(OpCodes.Newobj, propType.GetConstructor([underlyingType])!);
+            return;
+        }
+
+        // Zero-allocation primitive numeric & enum conversions (Int64 <-> Int32/short/double/bool/Enum, etc.)
+        if (TryEmitPrimitiveNumericOrEnumConversion(il, blockRawType, propType, underlyingType, isNullableProp))
+            return;
+
+        // Coercion fallback via NpOnTypeConverter.ConvertDbValue (e.g., StringBlock -> Guid/Enum/DateTime/DTO, Int64 -> decimal/string)
+        if (blockRawType.IsValueType)
+            il.Emit(OpCodes.Box, blockRawType);
+
+        il.Emit(OpCodes.Ldtoken, propType);
+        il.Emit(OpCodes.Call, getTypeFromHandleMethod);
+        il.Emit(OpCodes.Call, convertDbValueMethod);
+        if (propType.IsValueType)
+            il.Emit(OpCodes.Unbox_Any, propType);
+        else
+            il.Emit(OpCodes.Castclass, propType);
+    }
+
+    private static bool TryEmitPrimitiveNumericOrEnumConversion(
+        ILGenerator il,
+        Type blockRawType,
+        Type propType,
+        Type underlyingType,
+        bool isNullableProp)
+    {
+        if (blockRawType != typeof(long) && blockRawType != typeof(int) &&
+            blockRawType != typeof(double) && blockRawType != typeof(bool))
+        {
+            return false;
+        }
+
+        Type effectiveTarget = underlyingType.IsEnum
+            ? Enum.GetUnderlyingType(underlyingType)
+            : underlyingType;
+
+        if (effectiveTarget == typeof(int))
+        {
+            if (blockRawType == typeof(long) || blockRawType == typeof(double))
+                il.Emit(OpCodes.Conv_Ovf_I4);
+        }
+        else if (effectiveTarget == typeof(long))
+        {
+            if (blockRawType == typeof(int) || blockRawType == typeof(bool))
+                il.Emit(OpCodes.Conv_I8);
+            else if (blockRawType == typeof(double))
+                il.Emit(OpCodes.Conv_Ovf_I8);
+        }
+        else if (effectiveTarget == typeof(short))
+        {
+            il.Emit(OpCodes.Conv_Ovf_I2);
+        }
+        else if (effectiveTarget == typeof(ushort))
+        {
+            il.Emit(OpCodes.Conv_Ovf_U2);
+        }
+        else if (effectiveTarget == typeof(byte))
+        {
+            il.Emit(OpCodes.Conv_Ovf_U1);
+        }
+        else if (effectiveTarget == typeof(sbyte))
+        {
+            il.Emit(OpCodes.Conv_Ovf_I1);
+        }
+        else if (effectiveTarget == typeof(uint))
+        {
+            il.Emit(OpCodes.Conv_Ovf_U4);
+        }
+        else if (effectiveTarget == typeof(ulong))
+        {
+            il.Emit(OpCodes.Conv_Ovf_U8);
+        }
+        else if (effectiveTarget == typeof(double))
+        {
+            if (blockRawType != typeof(double))
+                il.Emit(OpCodes.Conv_R8);
+        }
+        else if (effectiveTarget == typeof(float))
+        {
+            il.Emit(OpCodes.Conv_R4);
+        }
+        else if (effectiveTarget == typeof(bool) && !underlyingType.IsEnum)
+        {
+            if (blockRawType == typeof(long))
+            {
+                il.Emit(OpCodes.Ldc_I8, 0L);
+                il.Emit(OpCodes.Cgt_Un);
+            }
+            else if (blockRawType == typeof(int))
+            {
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Cgt_Un);
+            }
+            else if (blockRawType == typeof(double))
+            {
+                il.Emit(OpCodes.Ldc_R8, 0.0);
+                il.Emit(OpCodes.Ceq);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ceq);
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        if (isNullableProp)
+            il.Emit(OpCodes.Newobj, propType.GetConstructor([underlyingType])!);
+
+        return true;
     }
 
     private static Func<object?[], int, T> GetOrCreateFlatMapper<T>(IReadOnlyDictionary<string, int> nameToIndexMap) where T : class
@@ -340,10 +454,10 @@ public static partial class NpOnWrapperResultExtensions
 
             if (targetType.IsEnum)
             {
+                il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Ldtoken, targetType);
                 il.Emit(OpCodes.Call, getTypeFromHandleMethod);
-                il.Emit(OpCodes.Ldloc, valueLocal);
-                il.Emit(OpCodes.Call, enumToObjectMethod);
+                il.Emit(OpCodes.Call, typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!);
                 il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
             }
             else if (targetType == typeof(Guid) || targetType == typeof(int) || targetType == typeof(long) ||
@@ -467,10 +581,10 @@ public static partial class NpOnWrapperResultExtensions
 
             if (targetType.IsEnum)
             {
+                il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Ldtoken, targetType);
                 il.Emit(OpCodes.Call, getTypeFromHandleMethod);
-                il.Emit(OpCodes.Ldloc, valueLocal);
-                il.Emit(OpCodes.Call, enumToObjectMethod);
+                il.Emit(OpCodes.Call, typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!);
                 il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
             }
             else if (targetType == typeof(Guid) || targetType == typeof(int) || targetType == typeof(long) ||
@@ -609,10 +723,10 @@ public static partial class NpOnWrapperResultExtensions
 
             if (targetType.IsEnum)
             {
+                il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Ldtoken, targetType);
                 il.Emit(OpCodes.Call, getTypeFromHandleMethod);
-                il.Emit(OpCodes.Ldloc, valueLocal);
-                il.Emit(OpCodes.Call, enumToObjectMethod);
+                il.Emit(OpCodes.Call, typeof(NpOnTypeConverter).GetMethod(nameof(NpOnTypeConverter.ConvertDbValue))!);
                 il.Emit(OpCodes.Unbox_Any, propInfo.PropertyType);
             }
             else

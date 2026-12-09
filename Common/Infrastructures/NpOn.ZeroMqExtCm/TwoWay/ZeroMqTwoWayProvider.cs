@@ -62,7 +62,7 @@ public class ZeroMqTwoWayProvider : IZeroMqTwoWayProvider
 
                 var command = new ZeroMqCommand(channel, callback);
                 var result = connection.Driver.Execute(command).GetAwaiter().GetResult();
-                if (!result?.Status ?? false)
+                if (!(result?.Status ?? false))
                 {
                     errorString = $"Failed to register handler for channel {channel}.";
                     return false;

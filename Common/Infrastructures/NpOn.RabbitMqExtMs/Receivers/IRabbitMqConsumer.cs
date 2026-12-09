@@ -2,7 +2,7 @@
 
 namespace Common.Infrastructures.NpOn.RabbitMqExtMs.Receivers;
 
-public interface IRabbitMqConsumer
+public interface IRabbitMqConsumer : IAsyncConsumerLifecycle
 {
 }
 

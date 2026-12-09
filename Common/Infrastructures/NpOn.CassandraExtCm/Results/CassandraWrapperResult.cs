@@ -207,8 +207,8 @@ public class CassandraResultSetWrapper : NpOnWrapperResult, INpOnTableWrapper
             return;
         }
 
-        // Permanent concurrent schema cache
-        var schemaKey = $"{_colCount};{string.Join(";", cqlColumns!.Select(c => c.Name))}";
+        // Permanent concurrent schema cache (includes CLR & CQL type metadata to prevent same-name type poisoning)
+        var schemaKey = $"{_colCount};{string.Join(";", cqlColumns!.Select(c => $"{c.Name}:{c.Type.FullName}:{c.GetCqlTypeName()}"))}";
         if (!SchemaCache.TryGetValue(schemaKey, out var cached))
         {
             var sm = new Dictionary<string, NpOnColumnSchemaInfo>(_colCount, StringComparer.OrdinalIgnoreCase);

@@ -1,3 +1,5 @@
+using Common.Extensions.NpOn.CommonEnums;
+
 namespace Common.Extensions.NpOn.CommonScope.Interfaces;
 
 public interface INpOnBaseTransactionPipeline
@@ -16,4 +18,6 @@ public interface INpOnBaseTransactionPipeline
 
     bool IsCompleted { get; } // break => false ( == Status)
     string? ErrorMessage { get; }
+    Exception? LastException => null;
+    EErrorCode? ErrorCode => null;
 }

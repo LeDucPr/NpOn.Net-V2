@@ -1,8 +1,10 @@
 ﻿using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Services;
+using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.CommonMode;
 using Controllers.NpOn.SSO.Requests;
 using Controllers.NpOn.SSO.Validators;
+using MicroServices.Account.Definitions.NpOn.AccountEnum;
 using Microsoft.AspNetCore.Mvc;
 using NpOn.Protos.Account.V1;
 
@@ -14,6 +16,30 @@ public class AccountGroupController(
     AccountGroupProtoService.AccountGroupProtoServiceClient accountGroupProtoClient
 ) : BaseSsoController(logger, contextService)
 {
+    private readonly ContextService _contextService = contextService;
+
+    private bool IsCallerAdmin()
+    {
+        var userInfo = _contextService.UserInfo();
+        if (userInfo == null)
+            return false;
+
+        var permission = (EPermission)userInfo.Permission;
+        return (permission & (EPermission.Administrator | EPermission.SystemAdministrator)) != 0;
+    }
+
+    private bool IsCallerAuthorizedForLeader(Guid leaderId)
+    {
+        if (leaderId == Guid.Empty)
+            return false;
+
+        Guid? callerId = _contextService.GetAccountIdAsGuid();
+        if (callerId.HasValue && callerId.Value != Guid.Empty && callerId.Value == leaderId)
+            return true;
+
+        return IsCallerAdmin();
+    }
+
     [HttpPost]
     public async Task<CommonApiResponse<string>> AddOrChangeGroupAndMember(
         [FromBody] AccountGroupAddOrChangeRequest request)
@@ -24,6 +50,14 @@ public class AccountGroupController(
             if (!validator.IsValid)
             {
                 response.SetFail(validator.Errors.Select(p => p.ToString()));
+                return;
+            }
+
+            if (!IsCallerAuthorizedForLeader(request.Leader))
+            {
+                if (HttpContext != null)
+                    HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                response.SetFail(EErrorCode.PermissionDeny);
                 return;
             }
 
@@ -62,10 +96,34 @@ public class AccountGroupController(
                 return;
             }
 
+            foreach (var comp in request.Components)
+            {
+                if (!IsCallerAuthorizedForLeader(comp.Leader))
+                {
+                    if (HttpContext != null)
+                        HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    response.SetFail(EErrorCode.PermissionDeny);
+                    return;
+                }
+            }
+
+            Guid? callerId = _contextService.GetAccountIdAsGuid();
+            bool isAdmin = IsCallerAdmin();
+            if (!isAdmin && (!callerId.HasValue || callerId.Value == Guid.Empty))
+            {
+                if (HttpContext != null)
+                    HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                response.SetFail(EErrorCode.PermissionDeny);
+                return;
+            }
+
             var protoReq = new AccountGroupCopyCommand
             {
                 GroupIdNeedCopy = request.GroupIdNeedCopy.ToString(),
+                IsAdmin = isAdmin,
             };
+            if (callerId.HasValue && callerId.Value != Guid.Empty)
+                protoReq.RequesterLeader = callerId.Value.ToString();
             foreach (var x in request.Components)
             {
                 var comp = new AccountGroupCopyComponentCommand
@@ -83,7 +141,18 @@ public class AccountGroupController(
 
             if (!addOrChangeResponse.Status)
             {
-                response.SetFail("(Delete Group)/(Delete Group Or Member) fail");
+                if (addOrChangeResponse.HasErrorCode &&
+                    addOrChangeResponse.ErrorCode == (int)EErrorCode.PermissionDeny)
+                {
+                    if (HttpContext != null)
+                        HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    response.SetFail(EErrorCode.PermissionDeny);
+                    return;
+                }
+
+                response.SetFail(addOrChangeResponse.ErrorMessages.Count > 0
+                    ? addOrChangeResponse.ErrorMessages
+                    : ["AccountGroup Copy fail"]);
                 return;
             }
 
@@ -101,6 +170,14 @@ public class AccountGroupController(
             if (!validator.IsValid)
             {
                 response.SetFail(validator.Errors.Select(p => p.ToString()));
+                return;
+            }
+
+            if (!IsCallerAuthorizedForLeader(request.Leader))
+            {
+                if (HttpContext != null)
+                    HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                response.SetFail(EErrorCode.PermissionDeny);
                 return;
             }
 

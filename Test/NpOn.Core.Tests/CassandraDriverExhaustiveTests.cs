@@ -15,6 +15,7 @@ using Common.Infrastructures.NpOn.CassandraExtCm.Connections;
 using Common.Infrastructures.NpOn.CassandraExtCm.Results;
 using MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
+using NpOn.Core.Tests.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -144,11 +145,12 @@ public class CassandraAllTypesNullableRModel : NpOnBaseGrpcObject
 
 #endregion
 
+[Collection("DriverGcBenchmarks")]
 public class CassandraDriverExhaustiveTests(ITestOutputHelper output)
 {
-    private const string ClusterHost = "127.0.0.1";
-    private const int ClusterPort = 9042;
-    private const string KeyspaceName = "scarlight";
+    private static string ClusterHost => LiveTestEndpoints.ScyllaHost;
+    private static int ClusterPort => LiveTestEndpoints.ScyllaPort;
+    private static string KeyspaceName => LiveTestEndpoints.ScyllaKeyspace;
 
     private CassandraConnectOption CreateOption()
     {
@@ -311,14 +313,16 @@ public class CassandraDriverExhaustiveTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
     [Trait("Category", "IntegrationScylla")]
     public async Task Cassandra_AccountQuery_ShouldSucceed100TimesWithoutFailure()
     {
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
 
-        const string cql = "SELECT id, username, password, full_name, email, phone_number, status FROM scarlight.acc_srv_account LIMIT 1;";
+        string cql = $"SELECT id, username, password, full_name, email, phone_number, status FROM {KeyspaceName}.acc_srv_account LIMIT 1;";
 
         for (int i = 0; i < 100; i++)
         {
@@ -340,14 +344,16 @@ public class CassandraDriverExhaustiveTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
     [Trait("Category", "IntegrationScylla")]
     public async Task Cassandra_AccountQuery_Concurrent50Tasks_ShouldAllSucceed()
     {
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
 
-        const string cql = "SELECT id, username, password, full_name, email, phone_number, status FROM scarlight.acc_srv_account LIMIT 1;";
+        string cql = $"SELECT id, username, password, full_name, email, phone_number, status FROM {KeyspaceName}.acc_srv_account LIMIT 1;";
 
         var tasks = Enumerable.Range(0, 50).Select(async _ =>
         {
@@ -368,16 +374,63 @@ public class CassandraDriverExhaustiveTests(ITestOutputHelper output)
         await driver.DisconnectAsync();
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
+    [Trait("Category", "IntegrationScylla")]
+    public async Task CassandraDriver_BulkInsertAsync_And_Cleanup_ShouldSucceed()
+    {
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
+        var option = CreateOption();
+        await using var driver = new CassandraDriver(option);
+        await driver.ConnectAsync(CancellationToken.None);
+
+        var ids = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+        var rows = ids.Select((id, idx) => new object?[]
+        {
+            id,
+            $"bulk_scylla_{idx}_{id:N}"[..24],
+            "bulk_pw",
+            $"Bulk User {idx}",
+            (int)EAccountStatus.Active
+        }).ToArray();
+
+        var bulkRes = await driver.BulkInsertAsync(
+            $"{KeyspaceName}.acc_srv_account",
+            ["id", "username", "password", "full_name", "status"],
+            rows);
+        Assert.True(bulkRes.Status);
+
+        var verifyRes = await driver.Execute(new NpOnDbCommand(
+            EDb.Cassandra,
+            $"SELECT id, username, full_name, status FROM {KeyspaceName}.acc_srv_account WHERE id = ?;",
+            [new NpOnDbCommandParam<ECassandraDbType>("id", ids[0], ECassandraDbType.Uuid)]));
+        Assert.True(verifyRes.Status);
+        var fetched = verifyRes.ToFirstOrDefault<AccountRModel>();
+        Assert.NotNull(fetched);
+        Assert.Equal("Bulk User 0", fetched!.FullName);
+
+        foreach (var id in ids)
+        {
+            await driver.Execute(new NpOnDbCommand(
+                EDb.Cassandra,
+                $"DELETE FROM {KeyspaceName}.acc_srv_account WHERE id = ?;",
+                [new NpOnDbCommandParam<ECassandraDbType>("id", id, ECassandraDbType.Uuid)]));
+        }
+    }
+
     #endregion
 
     #region 3. Full Data Types Live Cluster Verification (All 22 CQL Types)
 
     [Fact]
     [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
     [Trait("Category", "IntegrationScylla")]
     public async Task CassandraDriver_AllDataTypes_NonNullValues_ShouldInsertQueryAndMapSuccessfully()
     {
         // Arrange
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
@@ -395,8 +448,8 @@ public class CassandraDriverExhaustiveTests(ITestOutputHelper output)
         var testMap = new Dictionary<string, int> { ["alpha"] = 1, ["beta"] = 2 };
 
         // 1. INSERT Full Non-Null Row
-        var insertCql = @"
-INSERT INTO scarlight.test_all_types (
+        var insertCql = $@"
+INSERT INTO {KeyspaceName}.test_all_types (
     col_uuid, col_ascii, col_bigint, col_blob, col_boolean,
     col_date, col_decimal, col_double, col_float, col_inet,
     col_int, col_smallint, col_tinyint, col_time, col_timestamp,
@@ -436,7 +489,7 @@ INSERT INTO scarlight.test_all_types (
         output.WriteLine($"[PASS] Insert day du 22 kieu du lieu thanh cong voi PK={testId}");
 
         // 2. SELECT and MAP via Dynamic IL Emit
-        var selectCql = "SELECT * FROM scarlight.test_all_types WHERE col_uuid = ?;";
+        var selectCql = $"SELECT * FROM {KeyspaceName}.test_all_types WHERE col_uuid = ?;";
         var selectCmd = new NpOnDbCommand(
             EDb.Cassandra,
             selectCql,
@@ -484,7 +537,7 @@ INSERT INTO scarlight.test_all_types (
         // 3. Clean up
         var deleteCmd = new NpOnDbCommand(
             EDb.Cassandra,
-            "DELETE FROM scarlight.test_all_types WHERE col_uuid = ?;",
+            $"DELETE FROM {KeyspaceName}.test_all_types WHERE col_uuid = ?;",
             [new NpOnDbCommandParam<ECassandraDbType>("col_uuid", testId, ECassandraDbType.Uuid)]);
         var delRes = await driver.Execute(deleteCmd);
         Assert.True(delRes.Status);
@@ -494,10 +547,12 @@ INSERT INTO scarlight.test_all_types (
 
     [Fact]
     [Trait("Category", "Integration")]
+    [Trait("Category", "IntegrationLive")]
     [Trait("Category", "IntegrationScylla")]
     public async Task CassandraDriver_AllDataTypes_NullValues_ShouldHandleSafelyWithoutException()
     {
         // Arrange
+        await LiveTestEndpoints.EnsureScyllaSchemaAndSeedAsync();
         var option = CreateOption();
         var driver = new CassandraDriver(option);
         await driver.ConnectAsync(CancellationToken.None);
@@ -505,7 +560,7 @@ INSERT INTO scarlight.test_all_types (
         var nullTestId = Guid.NewGuid();
 
         // 1. INSERT Row with ONLY Primary Key (all other 21 columns are tombstone / null)
-        var insertNullCql = "INSERT INTO scarlight.test_all_types (col_uuid) VALUES (?);";
+        var insertNullCql = $"INSERT INTO {KeyspaceName}.test_all_types (col_uuid) VALUES (?);";
         var insertNullCmd = new NpOnDbCommand(
             EDb.Cassandra,
             insertNullCql,
@@ -516,7 +571,7 @@ INSERT INTO scarlight.test_all_types (
         output.WriteLine($"[PASS] Insert ban ghi toan bo gia tri NULL voi PK={nullTestId}");
 
         // 2. SELECT and MAP to Nullable Model (verifying zero NullReferenceException on Row.GetValue)
-        var selectCql = "SELECT * FROM scarlight.test_all_types WHERE col_uuid = ?;";
+        var selectCql = $"SELECT * FROM {KeyspaceName}.test_all_types WHERE col_uuid = ?;";
         var selectCmd = new NpOnDbCommand(
             EDb.Cassandra,
             selectCql,
@@ -557,7 +612,7 @@ INSERT INTO scarlight.test_all_types (
         // 3. Clean up
         var deleteCmd = new NpOnDbCommand(
             EDb.Cassandra,
-            "DELETE FROM scarlight.test_all_types WHERE col_uuid = ?;",
+            $"DELETE FROM {KeyspaceName}.test_all_types WHERE col_uuid = ?;",
             [new NpOnDbCommandParam<ECassandraDbType>("col_uuid", nullTestId, ECassandraDbType.Uuid)]);
         await driver.Execute(deleteCmd);
 
@@ -720,6 +775,116 @@ INSERT INTO scarlight.test_all_types (
         Assert.Equal(0, finalGen2);
         Assert.InRange(finalGen1, 0, 2);
         Assert.True(opsPerSec >= 10000, $"Throughput {opsPerSec} ops/sec is below 10,000 ops/sec");
+    }
+
+    [Fact]
+    public void CassandraMappingExtensions_CreateArrayRowMapper_NullAndTombstoneValueTypes_ShouldYieldNullWithoutNullReferenceException()
+    {
+        var cols = new[]
+        {
+            new CqlColumn { Index = 0, Name = "col_int", TypeCode = ColumnTypeCode.Int, Type = typeof(int) },
+            new CqlColumn { Index = 1, Name = "col_uuid", TypeCode = ColumnTypeCode.Uuid, Type = typeof(Guid) },
+            new CqlColumn { Index = 2, Name = "col_bool", TypeCode = ColumnTypeCode.Boolean, Type = typeof(bool) },
+            new CqlColumn { Index = 3, Name = "col_text", TypeCode = ColumnTypeCode.Text, Type = typeof(string) }
+        };
+        var colIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["col_int"] = 0,
+            ["col_uuid"] = 1,
+            ["col_bool"] = 2,
+            ["col_text"] = 3
+        };
+
+        var schemas = new List<NpOnColumnSchemaInfo>
+        {
+            new("col_int", typeof(int), "int", false),
+            new("col_uuid", typeof(Guid), "uuid", true),
+            new("col_bool", typeof(bool), "boolean", false),
+            new("col_text", typeof(string), "text", false)
+        };
+
+        var rowCtor = typeof(Row).GetConstructor(
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+            null,
+            [typeof(object[]), typeof(CqlColumn[]), typeof(Dictionary<string, int>)],
+            null)!;
+
+        var tombstoneRow = (Row)rowCtor.Invoke([
+            new object?[] { null, null, null, "alive" },
+            cols,
+            colIndexes
+        ]);
+
+        var mapperRaw = CassandraMappingExtensions.GetOrCreateArrayRowMapper(schemas);
+        object[] rawValues = mapperRaw(tombstoneRow);
+
+        Assert.Equal(4, rawValues.Length);
+        Assert.Null(rawValues[0]);
+        Assert.Null(rawValues[1]);
+        Assert.Null(rawValues[2]);
+        Assert.Equal("alive", rawValues[3]);
+
+        var normalizer = typeof(CassandraUtils).GetMethod(nameof(CassandraUtils.NormalizeCassandraValue));
+        var mapperNormalized = CassandraMappingExtensions.GetOrCreateArrayRowMapper(schemas, normalizer);
+        object[] normalizedValues = mapperNormalized(tombstoneRow);
+
+        Assert.Null(normalizedValues[0]);
+        Assert.Null(normalizedValues[1]);
+        Assert.Null(normalizedValues[2]);
+        Assert.Equal("alive", normalizedValues[3]);
+
+        // Verify non-null value types also decode properly through CreateArrayRowMapper
+        var expectedGuid = Guid.NewGuid();
+        var populatedRow = (Row)rowCtor.Invoke([
+            new object?[] { 42, expectedGuid, true, "ok" },
+            cols,
+            colIndexes
+        ]);
+        object[] populated = mapperNormalized(populatedRow);
+        Assert.Equal(42, populated[0]);
+        Assert.Equal(expectedGuid, populated[1]);
+        Assert.Equal(true, populated[2]);
+        Assert.Equal("ok", populated[3]);
+    }
+
+    [Fact]
+    public void CassandraMappingExtensions_SwappedColumnIndices_And_ProviderType_MustReturnSeparateDelegates()
+    {
+        var schemaText = new Dictionary<string, NpOnColumnSchemaInfo>
+        {
+            ["col_a"] = new("col_a", typeof(string), "text", true),
+            ["col_b"] = new("col_b", typeof(string), "text", false)
+        };
+        var mapOrder1 = new Dictionary<string, int> { ["col_a"] = 0, ["col_b"] = 1 };
+        var mapOrder2 = new Dictionary<string, int> { ["col_a"] = 1, ["col_b"] = 0 };
+        object[] row = ["VAL_AT_0", "VAL_AT_1"];
+
+        // 1. GetOrCreateColumnMapper swapped ordinals (BUG-T5-03)
+        var col1 = CassandraMappingExtensions.GetOrCreateColumnMapper("col_a", schemaText, mapOrder1);
+        var col2 = CassandraMappingExtensions.GetOrCreateColumnMapper("col_a", schemaText, mapOrder2);
+        Assert.NotSame(col1, col2);
+        Assert.Equal("VAL_AT_0", col1([row])[0].ValueAsObject);
+        Assert.Equal("VAL_AT_1", col2([row])[0].ValueAsObject);
+
+        // 2. GetOrCreateRowMapper swapped ordinals (BUG-T5-03)
+        var rm1 = CassandraMappingExtensions.GetOrCreateRowMapper(schemaText, mapOrder1);
+        var rm2 = CassandraMappingExtensions.GetOrCreateRowMapper(schemaText, mapOrder2);
+        Assert.NotSame(rm1, rm2);
+        Assert.Equal("VAL_AT_0", rm1(row)["col_a"].ValueAsObject);
+        Assert.Equal("VAL_AT_1", rm2(row)["col_a"].ValueAsObject);
+
+        // 3. GetOrCreateArrayRowMapper differs when ProviderDataTypeName differs
+        var listText = new List<NpOnColumnSchemaInfo>
+        {
+            new("col_a", typeof(string), "text", true)
+        };
+        var listAscii = new List<NpOnColumnSchemaInfo>
+        {
+            new("col_a", typeof(string), "ascii", true)
+        };
+        var arr1 = CassandraMappingExtensions.GetOrCreateArrayRowMapper(listText);
+        var arr2 = CassandraMappingExtensions.GetOrCreateArrayRowMapper(listAscii);
+        Assert.NotSame(arr1, arr2);
     }
 
     #endregion

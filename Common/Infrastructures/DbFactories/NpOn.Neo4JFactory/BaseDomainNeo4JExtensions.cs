@@ -1,8 +1,5 @@
-using System.Reflection;
 using System.Text;
 using Common.Extensions.NpOn.CommonBaseDomain;
-using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
-using Common.Extensions.NpOn.HandleFlow.Attributes;
 using Common.Infrastructures.NpOn.Neo4JExtCm.Results;
 
 namespace Common.Infrastructures.DbFactories.NpOn.Neo4jDbFactory;
@@ -15,29 +12,37 @@ public static class BaseDomainNeo4JExtensions
         if (domains == null || domains.Count == 0)
             throw new Exception("Empty domain list");
 
-        if (!domains.TryGetSingleTableAttribute(out var tableLoader) || tableLoader == null)
+        var type = domains[0].GetType();
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (string.IsNullOrWhiteSpace(meta.TableName))
             throw new Exception("Invalid table attribute");
 
-        var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        if (mappedMembers.Count == 0)
+        for (int i = 1; i < domains.Count; i++)
+        {
+            var otherMeta = DomainMetadataCache.GetCompiledEntity(domains[i].GetType());
+            if (!string.Equals(otherMeta.TableName, meta.TableName, StringComparison.Ordinal))
+                throw new Exception("Invalid table attribute");
+        }
+
+        if (meta.Fields.Count == 0)
             throw new Exception($"Type {type.Name} has no [Field] mapped members");
 
         var parameters = new Dictionary<string, object?>();
         var cypher = new StringBuilder();
-
-        var propsList = new List<Dictionary<string, object?>>();
+        var propsList = new List<Dictionary<string, object?>>(domains.Count);
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var props = new Dictionary<string, object?>();
-            foreach (var (columnName, member, memberType) in mappedMembers)
+            var domain = domains[i];
+            var props = new Dictionary<string, object?>(meta.Fields.Count);
+            for (int f = 0; f < meta.Fields.Count; f++)
             {
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType)))
+                var field = meta.Fields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType)))
                     continue;
 
-                props[columnName] = Neo4JUtils.NormalizeToCypherValue(raw);
+                props[field.ColumnName] = Neo4JUtils.NormalizeToCypherValue(raw);
             }
             if (props.Count > 0)
             {
@@ -48,9 +53,9 @@ public static class BaseDomainNeo4JExtensions
         if (propsList.Count == 0)
             return (string.Empty, parameters);
 
-        string label = tableLoader.TableName;
+        string label = meta.TableName;
         parameters.Add("props", propsList);
-        
+
         cypher.Append($"UNWIND $props AS prop CREATE (n:`{label}`) SET n = prop;");
 
         return (cypher.ToString(), parameters);
@@ -63,55 +68,54 @@ public static class BaseDomainNeo4JExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-        
-        if (!pkMembers.Any())
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0)
             throw new Exception($"Type {type.Name} has no primary key");
 
-        var tableLoader = type.GetCustomAttribute<TableLoaderAttribute>();
-        string label = tableLoader?.TableName ?? type.Name;
-        
+        string label = string.IsNullOrWhiteSpace(meta.TableName) ? type.Name : meta.TableName;
+
         var parameters = new Dictionary<string, object?>();
         var cypher = new StringBuilder();
-        
-        var updatesList = new List<Dictionary<string, object?>>();
-        
+        var updatesList = new List<Dictionary<string, object?>>(domains.Count);
+
         for (int i = 0; i < domains.Count; i++)
         {
-            var updateItem = new Dictionary<string, object?>();
-            var pks = new Dictionary<string, object?>();
-            var props = new Dictionary<string, object?>();
+            var domain = domains[i];
+            var pks = new Dictionary<string, object?>(meta.PrimaryKeys.Count);
+            var props = new Dictionary<string, object?>(meta.NonPrimaryKeyFields.Count);
 
-            foreach (var (colName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.Fields.Count; f++)
             {
-                var raw = GetMemberValue(member, domains[i]);
-                if (pkMembers.Any(pk => pk.ColumnName == colName))
+                var field = meta.Fields[f];
+                var raw = field.FastGetter(domain);
+                if (field.IsPrimaryKey)
                 {
                     if (raw == null) throw new Exception("Primary key value cannot be null.");
-                    pks[colName] = Neo4JUtils.NormalizeToCypherValue(raw);
+                    pks[field.ColumnName] = Neo4JUtils.NormalizeToCypherValue(raw);
                 }
                 else
                 {
-                    if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType)))
+                    if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType)))
                         continue;
-                    props[colName] = Neo4JUtils.NormalizeToCypherValue(raw);
+                    props[field.ColumnName] = Neo4JUtils.NormalizeToCypherValue(raw);
                 }
             }
 
             if (props.Count > 0)
             {
-                updateItem["pks"] = pks;
-                updateItem["props"] = props;
-                updatesList.Add(updateItem);
+                updatesList.Add(new Dictionary<string, object?>
+                {
+                    ["pks"] = pks,
+                    ["props"] = props
+                });
             }
         }
 
         if (updatesList.Count == 0) return (string.Empty, parameters);
 
         parameters.Add("updates", updatesList);
-        
-        var matchConditions = string.Join(" AND ", pkMembers.Select(pk => $"n.`{pk.ColumnName}` = update.pks.`{pk.ColumnName}`"));
+
+        var matchConditions = string.Join(" AND ", meta.PrimaryKeys.Select(pk => $"n.`{pk.ColumnName}` = update.pks.`{pk.ColumnName}`"));
         cypher.Append($"UNWIND $updates AS update MATCH (n:`{label}`) WHERE {matchConditions} SET n += update.props;");
 
         return (cypher.ToString(), parameters);
@@ -124,34 +128,33 @@ public static class BaseDomainNeo4JExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-        
-        if (!pkMembers.Any())
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0)
             throw new Exception($"Type {type.Name} has no primary key");
 
-        var tableLoader = type.GetCustomAttribute<TableLoaderAttribute>();
-        string label = tableLoader?.TableName ?? type.Name;
+        string label = string.IsNullOrWhiteSpace(meta.TableName) ? type.Name : meta.TableName;
 
         var parameters = new Dictionary<string, object?>();
         var cypher = new StringBuilder();
+        var mergesList = new List<Dictionary<string, object?>>(domains.Count);
 
-        var mergesList = new List<Dictionary<string, object?>>();
         for (int i = 0; i < domains.Count; i++)
         {
-            var pks = new Dictionary<string, object?>();
-            var allProps = new Dictionary<string, object?>();
+            var domain = domains[i];
+            var pks = new Dictionary<string, object?>(meta.PrimaryKeys.Count);
+            var allProps = new Dictionary<string, object?>(meta.NonPrimaryKeyFields.Count);
 
-            foreach (var (colName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.Fields.Count; f++)
             {
-                var raw = GetMemberValue(member, domains[i]);
-                if (pkMembers.Any(pk => pk.ColumnName == colName))
+                var field = meta.Fields[f];
+                var raw = field.FastGetter(domain);
+                if (field.IsPrimaryKey)
                 {
-                    pks[colName] = Neo4JUtils.NormalizeToCypherValue(raw);
+                    pks[field.ColumnName] = Neo4JUtils.NormalizeToCypherValue(raw);
                 }
-                else if (isUseDefaultWhenNull || (raw != null && !IsDefaultValue(raw, memberType)))
+                else if (isUseDefaultWhenNull || (raw != null && !IsDefaultValue(raw, field.MemberType)))
                 {
-                    allProps[colName] = Neo4JUtils.NormalizeToCypherValue(raw);
+                    allProps[field.ColumnName] = Neo4JUtils.NormalizeToCypherValue(raw);
                 }
             }
 
@@ -159,10 +162,10 @@ public static class BaseDomainNeo4JExtensions
         }
 
         if (mergesList.Count == 0) return (string.Empty, parameters);
-        
+
         parameters.Add("merges", mergesList);
 
-        var mergeProperties = string.Join(", ", pkMembers.Select(pk => $"`{pk.ColumnName}`: merge.pks.`{pk.ColumnName}`"));
+        var mergeProperties = string.Join(", ", meta.PrimaryKeys.Select(pk => $"`{pk.ColumnName}`: merge.pks.`{pk.ColumnName}`"));
         cypher.Append($"UNWIND $merges AS merge MERGE (n:`{label}` {{ {mergeProperties} }}) SET n += merge.props;");
 
         return (cypher.ToString(), parameters);
@@ -175,31 +178,29 @@ public static class BaseDomainNeo4JExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-
-        if (!pkMembers.Any())
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0)
             throw new Exception($"Type {type.Name} has no primary key");
 
-        var tableLoader = type.GetCustomAttribute<TableLoaderAttribute>();
-        string label = tableLoader?.TableName ?? type.Name;
+        string label = string.IsNullOrWhiteSpace(meta.TableName) ? type.Name : meta.TableName;
 
         var parameters = new Dictionary<string, object?>();
         var cypher = new StringBuilder();
-        
-        var deletesList = new List<Dictionary<string, object?>>();
+        var deletesList = new List<Dictionary<string, object?>>(domains.Count);
+
         foreach (var domain in domains)
         {
-            var pks = new Dictionary<string, object?>();
-            foreach (var pk in pkMembers)
+            var pks = new Dictionary<string, object?>(meta.PrimaryKeys.Count);
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var raw = GetMemberValue(pk.Member, domain);
+                var pk = meta.PrimaryKeys[j];
+                var raw = pk.FastGetter(domain);
                 if (raw != null)
                 {
                     pks[pk.ColumnName] = Neo4JUtils.NormalizeToCypherValue(raw);
                 }
             }
-            if (pks.Count == pkMembers.Count)
+            if (pks.Count == meta.PrimaryKeys.Count)
             {
                 deletesList.Add(pks);
             }
@@ -208,58 +209,11 @@ public static class BaseDomainNeo4JExtensions
         if (deletesList.Count == 0) return (string.Empty, parameters);
 
         parameters.Add("deletes", deletesList);
-        
-        var matchConditions = string.Join(" AND ", pkMembers.Select(pk => $"n.`{pk.ColumnName}` = item.`{pk.ColumnName}`"));
+
+        var matchConditions = string.Join(" AND ", meta.PrimaryKeys.Select(pk => $"n.`{pk.ColumnName}` = item.`{pk.ColumnName}`"));
         cypher.Append($"UNWIND $deletes AS item MATCH (n:`{label}`) WHERE {matchConditions} DETACH DELETE n;");
 
         return (cypher.ToString(), parameters);
-    }
-
-    private static bool TryGetSingleTableAttribute(
-        this IEnumerable<BaseDomain> domains,
-        out TableLoaderAttribute? tableAttr)
-    {
-        tableAttr = null;
-        var validDomains = domains.Where(x => x is BaseDomain).ToList();
-        if (!validDomains.Any()) return false;
-
-        var attrs = validDomains.Select(x => x.GetType().GetCustomAttributes(typeof(TableLoaderAttribute), true).FirstOrDefault() as TableLoaderAttribute).ToList();
-        if (attrs.Any(a => a == null)) return false;
-
-        var distinctTables = attrs.Select(a => a!.TableName).Distinct().ToList();
-        if (distinctTables.Count != 1) return false;
-
-        tableAttr = attrs.First();
-        return true;
-    }
-
-    private static List<(string ColumnName, MemberInfo Member, Type MemberType)> GetFieldMappedMembers(Type type)
-    {
-        var list = new List<(string, MemberInfo, Type)>();
-        foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var fa = p.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
-            if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName))
-                list.Add((fa.FieldName, p, p.PropertyType));
-        }
-
-        foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var fa = f.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
-            if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName))
-                list.Add((fa.FieldName, f, f.FieldType));
-        }
-        return list;
-    }
-
-    private static object? GetMemberValue(MemberInfo member, object instance)
-    {
-        return member switch
-        {
-            PropertyInfo pi => pi.GetValue(instance),
-            FieldInfo fi => fi.GetValue(instance),
-            _ => null
-        };
     }
 
     private static bool IsDefaultValue(object value, Type type)

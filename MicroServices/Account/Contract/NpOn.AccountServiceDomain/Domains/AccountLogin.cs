@@ -8,6 +8,7 @@ namespace MicroServices.Account.Contracts.NpOn.AccountServiceDomain.Domains;
 
 [ProtoContract]
 [TableLoader("acc_srv_account_login")]
+[Saga(AutoOcc = false, EmitOutboxByDefault = false, EmitAuditByDefault = true)]
 public sealed record AccountLogin : BaseAccountDomain
 {
     [ProtoMember(1)]
@@ -20,7 +21,7 @@ public sealed record AccountLogin : BaseAccountDomain
     public Guid AccountId { get; set; }
 
     [ProtoMember(3)] [Field("username")] public string UserName { get; set; }
-    [ProtoMember(4)] [Field("password")] public string Password { get; set; }
+    [ProtoMember(4)] [Field("password")] [SagaIgnore] public string Password { get; set; }
     [ProtoMember(5)] [Field("auth_type")] public EAuthentication AuthType { get; set; }
     [ProtoMember(6)] [Field("login_type")] public ELoginType LoginType { get; set; }
     [ProtoMember(7)] [Field("permission")] public EPermission? Permission { get; set; }
@@ -28,13 +29,15 @@ public sealed record AccountLogin : BaseAccountDomain
 
     [ProtoMember(9)]
     [Field("phone_number")]
+    [SagaMask(ESagaMaskMode.KeepLast4)]
     public string? PhoneNumber { get; set; }
 
     [ProtoMember(10)] [Field("device_id")] public string? DeviceId { get; set; }
-    [ProtoMember(11)] [Field("token")] public string? Token { get; set; }
+    [ProtoMember(11)] [Field("token")] [SagaIgnore] public string? Token { get; set; }
 
     [ProtoMember(12)]
     [Field("refresh_token")]
+    [SagaIgnore]
     public string? RefreshToken { get; set; }
 
     [ProtoMember(13)]

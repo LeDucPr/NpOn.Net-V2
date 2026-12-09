@@ -20,6 +20,13 @@ public class NpOnPipelineScope
         return _pipelines.LastOrDefault();
     }
 
+    public bool HasFailure => _pipelines.Any(p => !p.IsCompleted);
+
+    public INpOnBaseTransactionPipeline? FirstFailed()
+    {
+        return _pipelines.FirstOrDefault(p => !p.IsCompleted);
+    }
+
     /// <summary>
     /// Gọi Next sẽ Invoke Pipeline hiện tại và trở tiếp tới pipeline sau 
     /// </summary>

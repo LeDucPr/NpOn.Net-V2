@@ -88,6 +88,11 @@ public static class AccountGroupExtensions
     public static List<AccountGroup>? FromCommand(this AccountGroupCopyCommand command,
         Guid[]? accountExistedFromOldGroups)
     {
+        if (command.Components is not { Length: > 0 })
+        {
+            return null;
+        }
+
         List<AccountGroup> groupMembers = new();
 
         var existed = accountExistedFromOldGroups != null

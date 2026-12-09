@@ -202,8 +202,13 @@ public class MssqlResultSetWrapper : NpOnWrapperResult, INpOnTableWrapper
 
         _colCount = reader.FieldCount;
 
-        // Permanent concurrent schema cache
-        var schemaKey = $"{_colCount};{string.Join(";", Enumerable.Range(0, _colCount).Select(i => reader.GetName(i)))}";
+        // Permanent concurrent schema cache (includes CLR & SQL type metadata to prevent same-name type poisoning)
+        var keyParts = new string[_colCount];
+        for (int i = 0; i < _colCount; i++)
+        {
+            keyParts[i] = $"{reader.GetName(i)}:{reader.GetFieldType(i).FullName}:{reader.GetDataTypeName(i)}";
+        }
+        var schemaKey = $"{_colCount};{string.Join(";", keyParts)}";
         if (!SchemaCache.TryGetValue(schemaKey, out var cached))
         {
             var columnSchema = reader.GetColumnSchema();

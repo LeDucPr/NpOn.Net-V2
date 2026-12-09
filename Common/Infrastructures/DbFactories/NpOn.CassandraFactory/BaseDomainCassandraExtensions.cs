@@ -1,13 +1,9 @@
-using System.Reflection;
 using System.Text;
 using Common.Extensions.NpOn.CommonBaseDomain;
-using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
-using Common.Extensions.NpOn.HandleFlow.Attributes;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
-using System.Collections.Generic;
-using System.Linq;
-using System;
+using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
+using Common.Infrastructures.NpOn.CassandraExtCm.Results;
 
 namespace Common.Infrastructures.DbFactories.NpOn.CassandraFactory;
 
@@ -19,53 +15,55 @@ public static class BaseDomainExtensions
         if (domains == null || domains.Count == 0)
             throw new Exception("Empty domain list");
 
-        if (!domains.TryGetSingleTableAttribute(out var tableLoader) || tableLoader == null)
+        var type = domains[0].GetType();
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (string.IsNullOrWhiteSpace(meta.TableName))
             throw new Exception("Invalid table attribute");
 
-        var type = domains[0].GetType();
-        if (domains.Any(d => d.GetType() != type))
-            throw new Exception("All domains must be of the same type");
+        for (int i = 1; i < domains.Count; i++)
+        {
+            if (domains[i].GetType() != type)
+                throw new Exception("All domains must be of the same type");
+        }
 
-        var mappedMembers = GetFieldMappedMembers(type);
-        if (mappedMembers.Count == 0)
+        if (meta.Fields.Count == 0)
             throw new Exception($"Type {type.Name} has no [Field] mapped members");
 
-        var parameters = new List<INpOnDbCommandParam>();
-        var sql = new StringBuilder();
+        var parameters = new List<INpOnDbCommandParam>(domains.Count * meta.Fields.Count);
+        var sql = new StringBuilder(domains.Count * meta.Fields.Count * 20);
 
-        // Use BATCH for multiple inserts
         if (domains.Count > 1) sql.Append("BEGIN BATCH ");
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var cols = new List<string>();
-            var paramNames = new List<string>();
+            var domain = domains[i];
+            var cols = new List<string>(meta.Fields.Count);
+            var paramNames = new List<string>(meta.Fields.Count);
 
-            foreach (var (columnName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.Fields.Count; f++)
             {
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType)))
+                var field = meta.Fields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType)))
                 {
                     continue;
                 }
 
-                string param = $"?";
-                cols.Add(columnName);
-                paramNames.Add(param);
-                
-                var (val, cassType) = Common.Infrastructures.NpOn.CassandraExtCm.Results.CassandraUtils.NormalizeForCassandra(raw);
-                var p = new NpOnDbCommandParam<Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType>
+                cols.Add(field.ColumnName);
+                paramNames.Add("?");
+
+                var (val, cassType) = CassandraUtils.NormalizeForCassandra(raw);
+                parameters.Add(new NpOnDbCommandParam<ECassandraDbType>
                 {
                     ParamName = $"p_{i}_{cols.Count}",
                     ParamValue = val ?? DBNull.Value,
-                    ParamType = cassType ?? Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType.Unknown
-                };
-                parameters.Add(p);
+                    ParamType = cassType ?? ECassandraDbType.Unknown
+                });
             }
 
             if (cols.Count == 0) continue;
 
-            sql.Append($"INSERT INTO {tableLoader.TableName} ({string.Join(",", cols)}) VALUES ({string.Join(",", paramNames)}); ");
+            sql.Append($"INSERT INTO {meta.TableName} ({string.Join(",", cols)}) VALUES ({string.Join(",", paramNames)}); ");
         }
 
         if (domains.Count > 1) sql.Append("APPLY BATCH;");
@@ -80,59 +78,57 @@ public static class BaseDomainExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-        
-        if (!pkMembers.Any())
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0)
             throw new Exception($"Type {type.Name} has no primary key");
 
-        var tableName = type.GetCustomAttribute<TableLoaderAttribute>()?.TableName;
-        var parameters = new List<INpOnDbCommandParam>();
-        var sql = new StringBuilder();
+        var tableName = meta.TableName;
+        var parameters = new List<INpOnDbCommandParam>(domains.Count * meta.Fields.Count);
+        var sql = new StringBuilder(domains.Count * meta.Fields.Count * 20);
 
         if (domains.Count > 1) sql.Append("BEGIN BATCH ");
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var setClauses = new List<string>();
+            var domain = domains[i];
+            var setClauses = new List<string>(meta.NonPrimaryKeyFields.Count);
 
-            foreach (var (colName, member, memberType) in mappedMembers)
+            for (int f = 0; f < meta.NonPrimaryKeyFields.Count; f++)
             {
-                if (pkMembers.Any(pk => pk.ColumnName == colName))
-                    continue;
-
-                var raw = GetMemberValue(member, domains[i]);
-                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, memberType)))
+                var field = meta.NonPrimaryKeyFields[f];
+                var raw = field.FastGetter(domain);
+                if (!isUseDefaultWhenNull && (raw == null || IsDefaultValue(raw, field.MemberType)))
                 {
                     continue;
                 }
 
-                setClauses.Add($"{colName} = ?");
-                var (val, cassType) = Common.Infrastructures.NpOn.CassandraExtCm.Results.CassandraUtils.NormalizeForCassandra(raw);
-                parameters.Add(new NpOnDbCommandParam<Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType>
+                setClauses.Add($"{field.ColumnName} = ?");
+                var (val, cassType) = CassandraUtils.NormalizeForCassandra(raw);
+                parameters.Add(new NpOnDbCommandParam<ECassandraDbType>
                 {
-                    ParamName = $"v_{i}_{colName}",
+                    ParamName = $"v_{i}_{field.ColumnName}",
                     ParamValue = val ?? DBNull.Value,
-                    ParamType = cassType ?? Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType.Unknown
+                    ParamType = cassType ?? ECassandraDbType.Unknown
                 });
             }
 
             if (setClauses.Count == 0) continue;
 
-            var pkConditions = new List<string>();
-            foreach (var pkMember in pkMembers)
+            var pkConditions = new List<string>(meta.PrimaryKeys.Count);
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var pkVal = GetMemberValue(pkMember.Member, domains[i]);
+                var pkMember = meta.PrimaryKeys[j];
+                var pkVal = pkMember.FastGetter(domain);
                 if (pkVal == null)
                     throw new Exception($"Primary key value for {pkMember.ColumnName} cannot be null");
 
-                var (pkValue, pkType) = Common.Infrastructures.NpOn.CassandraExtCm.Results.CassandraUtils.NormalizeForCassandra(pkVal);
+                var (pkValue, pkType) = CassandraUtils.NormalizeForCassandra(pkVal);
                 pkConditions.Add($"{pkMember.ColumnName} = ?");
-                parameters.Add(new NpOnDbCommandParam<Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType>
+                parameters.Add(new NpOnDbCommandParam<ECassandraDbType>
                 {
                     ParamName = $"pk_{i}_{pkMember.ColumnName}",
                     ParamValue = pkValue ?? DBNull.Value,
-                    ParamType = pkType ?? Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType.Unknown
+                    ParamType = pkType ?? ECassandraDbType.Unknown
                 });
             }
 
@@ -147,9 +143,6 @@ public static class BaseDomainExtensions
     public static (string CommandText, List<INpOnDbCommandParam> Parameters) ToCassandraParamsMerge(
         this List<BaseDomain> domains, bool isUseDefaultWhenNull = false)
     {
-        // In Cassandra, INSERT behaves as UPSERT, so Merge is effectively identical to Insert in most cases
-        // except when trying to update specific columns while leaving others intact (which requires UPDATE).
-        // Since we don't have ON CONFLICT in Cassandra, we will just use INSERT.
         return ToCassandraParamsInsert(domains, isUseDefaultWhenNull);
     }
 
@@ -160,25 +153,25 @@ public static class BaseDomainExtensions
             throw new Exception("Empty domain list");
 
         var type = domains[0].GetType();
-        var mappedMembers = GetFieldMappedMembers(type);
-        var pkMembers = mappedMembers.Where(m => m.Member.GetCustomAttributes(typeof(PkAttribute), true).Any()).ToList();
-
-        if (!pkMembers.Any())
+        var meta = DomainMetadataCache.GetCompiledEntity(type);
+        if (meta.PrimaryKeys.Count == 0)
             throw new Exception($"Type {type.Name} has no primary key");
 
-        var parameters = new List<INpOnDbCommandParam>();
-        var sql = new StringBuilder();
-        var tableName = type.GetCustomAttribute<TableLoaderAttribute>()?.TableName;
+        var parameters = new List<INpOnDbCommandParam>(domains.Count * meta.PrimaryKeys.Count);
+        var sql = new StringBuilder(domains.Count * 48);
+        var tableName = meta.TableName;
 
         if (domains.Count > 1) sql.Append("BEGIN BATCH ");
 
         for (int i = 0; i < domains.Count; i++)
         {
-            var pkConditions = new List<string>();
+            var domain = domains[i];
+            var pkConditions = new List<string>(meta.PrimaryKeys.Count);
 
-            foreach (var pkMember in pkMembers)
+            for (int j = 0; j < meta.PrimaryKeys.Count; j++)
             {
-                var raw = GetMemberValue(pkMember.Member, domains[i]);
+                var pkMember = meta.PrimaryKeys[j];
+                var raw = pkMember.FastGetter(domain);
 
                 if (raw == null)
                 {
@@ -192,17 +185,17 @@ public static class BaseDomainExtensions
                     }
                 }
 
-                var (pkValue, pkType) = Common.Infrastructures.NpOn.CassandraExtCm.Results.CassandraUtils.NormalizeForCassandra(raw);
+                var (pkValue, pkType) = CassandraUtils.NormalizeForCassandra(raw);
                 pkConditions.Add($"{pkMember.ColumnName} = ?");
-                parameters.Add(new NpOnDbCommandParam<Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType>
+                parameters.Add(new NpOnDbCommandParam<ECassandraDbType>
                 {
                     ParamName = $"pk_{i}_{pkMember.ColumnName}",
                     ParamValue = pkValue ?? DBNull.Value,
-                    ParamType = pkType ?? Common.Extensions.NpOn.CommonEnums.DatabaseEnums.ECassandraDbType.Unknown
+                    ParamType = pkType ?? ECassandraDbType.Unknown
                 });
             }
 
-            if (pkConditions.Any())
+            if (pkConditions.Count > 0)
             {
                 sql.Append($"DELETE FROM {tableName} WHERE {string.Join(" AND ", pkConditions)}; ");
             }
@@ -211,58 +204,6 @@ public static class BaseDomainExtensions
         if (domains.Count > 1) sql.Append("APPLY BATCH;");
 
         return (sql.ToString(), parameters);
-    }
-
-    private static bool TryGetSingleTableAttribute(
-        this IEnumerable<BaseDomain> domains,
-        out TableLoaderAttribute? tableAttr)
-    {
-        tableAttr = null;
-        var validDomains = domains.Where(x => x is BaseDomain).ToList();
-        if (!validDomains.Any()) return false;
-
-        var attrs = validDomains
-            .Select(x => x.GetType().GetCustomAttributes(typeof(TableLoaderAttribute), true).FirstOrDefault() as TableLoaderAttribute)
-            .ToList();
-
-        if (attrs.Any(a => a == null)) return false;
-
-        var distinctTables = attrs.Select(a => a!.TableName).Distinct().ToList();
-        if (distinctTables.Count != 1) return false;
-
-        tableAttr = attrs.First();
-        return true;
-    }
-
-    private static List<(string ColumnName, MemberInfo Member, Type MemberType)> GetFieldMappedMembers(Type type)
-    {
-        var list = new List<(string, MemberInfo, Type)>();
-
-        foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var fa = p.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
-            if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName))
-                list.Add((fa.FieldName, p, p.PropertyType));
-        }
-
-        foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
-        {
-            var fa = f.GetCustomAttributes(true).OfType<FieldAttribute>().FirstOrDefault();
-            if (fa != null && !string.IsNullOrWhiteSpace(fa.FieldName))
-                list.Add((fa.FieldName, f, f.FieldType));
-        }
-
-        return list;
-    }
-
-    private static object? GetMemberValue(MemberInfo member, object instance)
-    {
-        return member switch
-        {
-            PropertyInfo pi => pi.GetValue(instance),
-            FieldInfo fi => fi.GetValue(instance),
-            _ => null
-        };
     }
 
     private static bool IsDefaultValue(object value, Type type)

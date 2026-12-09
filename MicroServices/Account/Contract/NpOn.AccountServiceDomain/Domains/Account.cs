@@ -1,4 +1,5 @@
 using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
+using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HandleFlow.Attributes;
 using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 using MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
@@ -9,6 +10,7 @@ namespace MicroServices.Account.Contracts.NpOn.AccountServiceDomain.Domains;
 
 [ProtoContract]
 [TableLoader("acc_srv_account")]
+[Saga(AutoOcc = false, EmitOutboxByDefault = true, EmitAuditByDefault = true)]
 public record Account : BaseAccountDomain
 {
     [ProtoMember(1)]
@@ -17,11 +19,12 @@ public record Account : BaseAccountDomain
     public Guid Id { get; set; }
 
     [ProtoMember(2)] [Field("username")] public string UserName { get; set; }
-    [ProtoMember(3)] [Field("password")] public string Password { get; set; }
+    [ProtoMember(3)] [Field("password")] [SagaIgnore] public string Password { get; set; }
     [ProtoMember(4)] [Field("full_name")] public string? FullName { get; set; }
 
     [ProtoMember(5)]
     [Field("phone_number")]
+    [SagaMask(ESagaMaskMode.KeepLast4)]
     public string? PhoneNumber { get; set; }
 
     [ProtoMember(6)] [Field("avatar_url")] public string? AvatarUrl { get; set; }
@@ -56,6 +59,7 @@ public record Account : BaseAccountDomain
 
     public Account(AccountSignupCommand command)
     {
+        Id = IndexerMode.CreateGuid();
         UserName = command.UserName;
         Password = command.Password;
         FullName = command.FullName;

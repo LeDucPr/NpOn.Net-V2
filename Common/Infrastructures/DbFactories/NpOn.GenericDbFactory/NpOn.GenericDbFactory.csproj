@@ -12,11 +12,14 @@
       <ProjectReference Include="..\..\..\Extensions\NpOn.BaseDbFactory\NpOn.BaseDbFactory.csproj" />
       <ProjectReference Include="..\..\NpOn.CassandraExtCm\NpOn.CassandraExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.ClickHouseExtCm\NpOn.ClickHouseExtCm.csproj" />
+      <ProjectReference Include="..\..\NpOn.DuckDbExtCm\NpOn.DuckDbExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.ElasticSearchExtCm\NpOn.ElasticSearchExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.MongoDbExtCm\NpOn.MongoDbExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.MssqlExtCm\NpOn.MssqlExtCm.csproj" />
+      <ProjectReference Include="..\..\NpOn.MySqlExtCm\NpOn.MySqlExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.PostgresExtCm\NpOn.PostgresExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.RedisExtCm\NpOn.RedisExtCm.csproj" />
+      <ProjectReference Include="..\..\NpOn.SqliteExtCm\NpOn.SqliteExtCm.csproj" />
       <ProjectReference Include="..\..\NpOn.YugaByteExtCm\NpOn.YugaByteExtCm.csproj" />
     </ItemGroup>
 

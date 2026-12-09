@@ -220,7 +220,7 @@ function Invoke-PackPhase {
     if ($dirtyInPhase.Count -eq 1) {
         $singleProj = $dirtyInPhase[0]
         $pName = [System.IO.Path]::GetFileNameWithoutExtension($singleProj)
-        $out = dotnet pack $singleProj -c $Configuration -o $packagesDir -p:NuspecProperties="version=$pkgVersion" --nologo 2>&1
+        $out = dotnet pack $singleProj -c $Configuration -o $packagesDir -p:NuspecProperties="version=$pkgVersion" -nr:false --nologo 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[COMMON PACK ERROR] Failed to pack $pName!" -ForegroundColor Red
             $out | ForEach-Object { Write-Host $_ -ForegroundColor Red }

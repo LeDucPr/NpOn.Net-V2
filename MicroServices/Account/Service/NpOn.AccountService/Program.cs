@@ -12,8 +12,10 @@ using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HeaderConfig;
-using Common.Extensions.NpOn.ICommonDb.DbResults;
+using Common.Extensions.NpOn.Saga;
 using Common.Infrastructures.DbFactories.NpOn.RedisFactory.Broadcasts;
+using Common.Infrastructures.NpOn.PostgresExtCm.Results;
+using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Events;
 using MicroServices.Account.Service.NpOn.AccountService.KafkaConsumers;
 using MicroServices.Account.Service.NpOn.AccountService.RabbitMqConsumers;
 using MicroServices.Account.Service.NpOn.AccountService.RedisBroadcast;
@@ -75,7 +77,7 @@ public sealed class Program : HttpCommonProgram
 
         // Register ObjectPoolStore and pre-allocate PostgresResultSetWrapper
         IObjectPoolStore store = new ObjectPoolStore().PreAllocate(
-            () => new NpOnWrapperResult(),
+            () => new PostgresResultSetWrapper(),
             100
         );
         services.AddSingleton<IObjectPoolStore>(_ => store);
@@ -91,7 +93,7 @@ public sealed class Program : HttpCommonProgram
             services.AddHostedService<HostingApp>();
         }
 
-        // rabbitMq
+        // rabbitMq & NpOn.Saga Plugin Core (Outbox + Inbox + Delta Audit)
         bool isUseRabbitMq = EApplicationConfiguration.IsUseRabbitMq.GetAppSettingConfig().AsDefaultBool();
         if (isUseRabbitMq)
         {
@@ -101,6 +103,24 @@ public sealed class Program : HttpCommonProgram
             services.AddSingleton<AccountSaveLogoutRabbitMqConsumer>()
                 .AddHostedService<ConsumerHostedService<AccountSaveLogoutRabbitMqConsumer>>();
         }
+
+        services.AddNpOnSaga(opt => opt.DefaultMaxOccRetries = 3)
+            .WithPostgreSqlOutbox()
+            .WithPostgreSqlInbox(opt => opt.MaxRetryBeforeDeadLetter = 3)
+            .WithResilientRabbitMq(opt => opt.TeardownTimeoutMs = 500)
+            .WithSagaOutboxRelay(opt =>
+            {
+                opt.Enabled = isUseRabbitMq;
+                opt.ExchangeName = "NpOn.AccountService.Saga";
+                opt.DeadLetterExchangeName = "NpOn.AccountService.Saga.DLX";
+                opt.DeadLetterQueueName = "NpOn.AccountService.Saga.DLQ";
+                opt.DeadLetterRoutingKey = "NpOn.AccountService.Saga.DLQ";
+                opt.PollIntervalMs = 200;
+                opt.StaleProcessingRecoverySeconds = 120;
+                opt.RegisterTypedEvent<AccountSaveLoginEvent>();
+                opt.RegisterTypedEvent<AccountSaveLogoutEvent>();
+            })
+            .WithDeltaAudit(opt => opt.FlushIntervalMs = 50);
 
         // kafka
         bool isUseKafka = EApplicationConfiguration.IsUseKafka.GetAppSettingConfig().AsDefaultBool();

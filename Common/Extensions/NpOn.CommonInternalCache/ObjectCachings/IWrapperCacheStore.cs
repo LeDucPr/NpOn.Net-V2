@@ -12,6 +12,13 @@ public interface IWrapperCacheStore<TKey, TValue> where TKey : notnull
         Func<TKey, TValue, TValue> updateFactory,
         TimeSpan? expiresIn = null);
 
+    Task<TValue> AddOrUpdateAsync(TKey key, TValue value, TimeSpan? expiresIn = null);
+
+    Task<TValue> AddOrUpdateAsync(TKey key,
+        Func<TKey, Task<TValue>> addFactory,
+        Func<TKey, TValue, Task<TValue>> updateFactory,
+        TimeSpan? expiresIn = null);
+
     bool TryGetValue(TKey key, out TValue? value);
     bool Remove(TKey key);
 }
