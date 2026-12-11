@@ -5,11 +5,24 @@ using MicroServices.Tracker.Service.NpOn.ITrackerService;
 
 namespace MicroServices.Tracker.Service.NpOn.TrackerService.Services;
 
-public class TrackerLogService(
-    ITrackerLogIngestionQueue ingestionQueue,
-    ILogger<CommonService> logger
-) : CommonService(logger), ITrackerLogService
+public class TrackerLogService : CommonService, ITrackerLogService
 {
+    private readonly ITrackerLogIngestionQueue _ingestionQueue;
+
+    public TrackerLogService(
+        ITrackerLogIngestionQueue ingestionQueue,
+        ILogger<TrackerLogService> logger) : base(logger)
+    {
+        _ingestionQueue = ingestionQueue;
+    }
+
+    internal TrackerLogService(
+        ITrackerLogIngestionQueue ingestionQueue,
+        ILogger logger) : base(logger)
+    {
+        _ingestionQueue = ingestionQueue;
+    }
+
     public async Task<CommonResponse> PushLogs(TrackerLogAddCommand[]? commands)
     {
         return await CommonProcess((response) =>
@@ -21,7 +34,7 @@ public class TrackerLogService(
                 return Task.CompletedTask;
             }
 
-            int enqueuedCount = ingestionQueue.EnqueueBatch(commands);
+            int enqueuedCount = _ingestionQueue.EnqueueBatch(commands);
             response.TotalRow = enqueuedCount;
             response.SetSuccess();
             return Task.CompletedTask;

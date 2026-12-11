@@ -18,6 +18,7 @@
     <ItemGroup>
         <PackageReference Include="NpOn.Account.Proto"/>
         <PackageReference Include="NpOn.Tracker.Proto"/>
+        <PackageReference Include="NpOn.TrackerLogAppExtUse"/>
         <PackageReference Include="Riok.Mapperly"/>
         <PackageReference Include="NpOn.AddGrpcAppExtUse"/>
         <PackageReference Include="NpOn.KafkaAppExtUse"/>

@@ -92,6 +92,7 @@ public sealed class SagaAuditFlushWorker : BackgroundService
     private readonly IClickHouseFactoryWrapper? _clickHouseFactory;
     private readonly SagaAuditFlushOptions _options;
     private readonly ILogger<SagaAuditFlushWorker>? _logger;
+    private readonly ISagaTelemetryObserver? _telemetryObserver;
     private readonly LinkedList<SagaEntityAudit> _retryBuffer = new();
 
     public int RetryBufferCount => _retryBuffer.Count;
@@ -101,7 +102,8 @@ public sealed class SagaAuditFlushWorker : BackgroundService
         IPostgresFactoryWrapper? postgresFactory = null,
         IClickHouseFactoryWrapper? clickHouseFactory = null,
         SagaAuditFlushOptions? options = null,
-        ILogger<SagaAuditFlushWorker>? logger = null)
+        ILogger<SagaAuditFlushWorker>? logger = null,
+        ISagaTelemetryObserver? telemetryObserver = null)
     {
         _auditChannel = auditChannel ?? throw new ArgumentNullException(nameof(auditChannel));
         _postgresFactory = postgresFactory;
@@ -110,6 +112,7 @@ public sealed class SagaAuditFlushWorker : BackgroundService
         SqlIdentifierValidator.EnsureValidQualifiedIdentifier(_options.AuditTableName, nameof(SagaAuditFlushOptions.AuditTableName));
         SqlIdentifierValidator.EnsureValidQualifiedIdentifier(_options.ClickHouseAuditTableName, nameof(SagaAuditFlushOptions.ClickHouseAuditTableName));
         _logger = logger;
+        _telemetryObserver = telemetryObserver;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -263,9 +266,27 @@ public sealed class SagaAuditFlushWorker : BackgroundService
         if (batch.Count == 0)
             return new SagaAuditFlushResult(true, null, 0, _retryBuffer.Count);
 
+        long startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        var representative = batch[0];
+        string? traceId = ResolveTraceId();
+        string correlationId = ResolveCorrelationId(representative.SagaId);
+
         if (_postgresFactory == null)
         {
             RequeueFront(batch);
+            ObserveAuditTelemetry(
+                ESagaTelemetryStage.AuditSinkOutage,
+                representative,
+                traceId,
+                correlationId,
+                isSuccess: false,
+                isWarning: true,
+                startTimestamp,
+                errorCode: EErrorCode.AuditSinkPartialFailure.ToString(),
+                errorMessage: "IPostgresFactoryWrapper is not configured.",
+                summary: $"Table={_options.AuditTableName}; Batch={batch.Count}; Buffered={_retryBuffer.Count}",
+                affectedRows: 0);
+
             return new SagaAuditFlushResult(
                 Status: false,
                 ErrorCode: EErrorCode.AuditSinkPartialFailure,
@@ -314,6 +335,19 @@ public sealed class SagaAuditFlushWorker : BackgroundService
                     "SagaAuditFlushWorker ({ErrorCode}): PostgreSQL BinaryCopy failed for {Count} audit records; front-requeued ({BufferedCount} buffered).",
                     (int)EErrorCode.AuditSinkPartialFailure, batch.Count, _retryBuffer.Count);
 
+                ObserveAuditTelemetry(
+                    ESagaTelemetryStage.AuditSinkOutage,
+                    representative,
+                    traceId,
+                    correlationId,
+                    isSuccess: false,
+                    isWarning: true,
+                    startTimestamp,
+                    errorCode: EErrorCode.AuditSinkPartialFailure.ToString(),
+                    errorMessage: "PostgreSQL BinaryCopy returned failed status.",
+                    summary: $"Table={_options.AuditTableName}; Batch={batch.Count}; Buffered={_retryBuffer.Count}",
+                    affectedRows: 0);
+
                 return new SagaAuditFlushResult(
                     Status: false,
                     ErrorCode: EErrorCode.AuditSinkPartialFailure,
@@ -328,6 +362,19 @@ public sealed class SagaAuditFlushWorker : BackgroundService
             _logger?.LogWarning(ex,
                 "SagaAuditFlushWorker ({ErrorCode}): PostgreSQL BinaryCopy threw for {Count} audit records; front-requeued ({BufferedCount} buffered).",
                 (int)EErrorCode.AuditSinkPartialFailure, batch.Count, _retryBuffer.Count);
+
+            ObserveAuditTelemetry(
+                ESagaTelemetryStage.AuditSinkOutage,
+                representative,
+                traceId,
+                correlationId,
+                isSuccess: false,
+                isWarning: true,
+                startTimestamp,
+                errorCode: EErrorCode.AuditSinkPartialFailure.ToString(),
+                errorMessage: ex.Message,
+                summary: $"Table={_options.AuditTableName}; Batch={batch.Count}; Buffered={_retryBuffer.Count}",
+                affectedRows: 0);
 
             return new SagaAuditFlushResult(
                 Status: false,
@@ -346,6 +393,19 @@ public sealed class SagaAuditFlushWorker : BackgroundService
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                ObserveAuditTelemetry(
+                    ESagaTelemetryStage.AuditSinkOutage,
+                    representative,
+                    traceId,
+                    correlationId,
+                    isSuccess: false,
+                    isWarning: true,
+                    startTimestamp,
+                    errorCode: EErrorCode.AuditSinkPartialFailure.ToString(),
+                    errorMessage: ex.Message,
+                    summary: $"ClickHouseArchival; FailOpen={_options.ClickHouseFailOpen}; Table={_options.ClickHouseAuditTableName}; Batch={batch.Count}",
+                    affectedRows: 0);
+
                 if (!_options.ClickHouseFailOpen)
                     throw;
 
@@ -354,11 +414,70 @@ public sealed class SagaAuditFlushWorker : BackgroundService
             }
         }
 
+        ObserveAuditTelemetry(
+            ESagaTelemetryStage.MergeDeltaAudited,
+            representative,
+            traceId,
+            correlationId,
+            isSuccess: true,
+            isWarning: false,
+            startTimestamp,
+            errorCode: null,
+            errorMessage: null,
+            summary: $"Table={_options.AuditTableName}; Flushed={batch.Count}; Buffered={_retryBuffer.Count}",
+            affectedRows: batch.Count);
+
         return new SagaAuditFlushResult(
             Status: true,
             ErrorCode: null,
             FlushedCount: batch.Count,
             BufferedCount: _retryBuffer.Count);
+    }
+
+    private void ObserveAuditTelemetry(
+        ESagaTelemetryStage stage,
+        SagaEntityAudit representative,
+        string? traceId,
+        string correlationId,
+        bool isSuccess,
+        bool isWarning,
+        long startTimestamp,
+        string? errorCode,
+        string? errorMessage,
+        string summary,
+        int affectedRows)
+    {
+        _telemetryObserver?.Observe(new SagaTelemetryEvent(
+            Stage: stage,
+            EntityType: representative.ResolvedEntityType,
+            CompositeKey: representative.CompositeKey,
+            OperationName: FormatOperation(representative.OperationType),
+            SagaId: representative.SagaId,
+            TraceId: traceId,
+            CorrelationId: correlationId,
+            IsSuccess: isSuccess,
+            IsWarning: isWarning,
+            DurationMs: System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+            ErrorCode: errorCode,
+            ErrorMessage: errorMessage,
+            Summary: summary,
+            AffectedRows: affectedRows));
+    }
+
+    private string? ResolveTraceId()
+    {
+        string? traceId = _telemetryObserver?.CurrentTraceId;
+        if (!string.IsNullOrWhiteSpace(traceId))
+            return traceId;
+
+        var activity = System.Diagnostics.Activity.Current;
+        return activity != null && activity.TraceId != default ? activity.TraceId.ToString() : null;
+    }
+
+    private string ResolveCorrelationId(Guid sagaId)
+    {
+        string? correlationId = _telemetryObserver?.CurrentCorrelationId;
+        return !string.IsNullOrWhiteSpace(correlationId) ? correlationId : sagaId.ToString("D");
     }
 
     private void RequeueFront(List<SagaEntityAudit> batch)
@@ -434,6 +553,19 @@ public sealed class SagaAuditFlushWorker : BackgroundService
                 wrapperResult?.LastException,
                 "SagaAuditFlushWorker: Optional ClickHouse archival returned non-success status for {Count} records (fail-open; PostgreSQL audit persisted): {Error}",
                 batch.Count, errorDetail);
+
+            ObserveAuditTelemetry(
+                ESagaTelemetryStage.AuditSinkOutage,
+                batch[0],
+                ResolveTraceId(),
+                ResolveCorrelationId(batch[0].SagaId),
+                isSuccess: false,
+                isWarning: true,
+                System.Diagnostics.Stopwatch.GetTimestamp(),
+                errorCode: EErrorCode.AuditSinkPartialFailure.ToString(),
+                errorMessage: errorDetail,
+                summary: $"ClickHouseArchival; FailOpen=true; Table={_options.ClickHouseAuditTableName}; Batch={batch.Count}",
+                affectedRows: 0);
         }
     }
 

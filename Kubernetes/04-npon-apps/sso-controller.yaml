@@ -1,0 +1,122 @@
+# ==============================================================================
+# SSO CONTROLLER (Public API Gateway / BFF) — Namespace: npon-apps
+# Public LoadBalancer: :14023 (HTTP/1.1 REST + /metrics), :15023 (gRPC h2c)
+# ==============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sso-controller
+  namespace: npon-apps
+  labels:
+    app: sso-controller
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sso-controller
+  template:
+    metadata:
+      labels:
+        app: sso-controller
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: apps
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "14023"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: sso-controller
+          image: npon-v2-aiot-backend-sso:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 14023
+              name: http-rest-grpc
+            - containerPort: 15023
+              name: public-grpc
+          env:
+            - name: AppName
+              value: "SSO"
+            - name: TrackerServiceName
+              value: "SSO"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "14023"
+            - name: PublicGrpcHostPort
+              value: "15023"
+            - name: IsStartAsync
+              value: "true"
+            - name: AccountServiceUrl
+              value: "http://account-service.npon-apps.svc.cluster.local:40004"
+            - name: GeneralServiceUrl
+              value: "http://general-service.npon-apps.svc.cluster.local:40000"
+            - name: TrackerServiceUrl
+              value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
+            - name: IsUseTrackerLogPipeline
+              value: "true"
+            - name: TrackerLogCapturePayload
+              value: "true"
+            - name: CORS
+              value: "*,localhost:5000"
+            - name: CorsPolicy
+              value: "NpOnCorsPolicy"
+            - name: InterServiceAllowedIdentities
+              value: "AccountService,GeneralService"
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 14023
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 14023
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sso-controller
+  namespace: npon-apps
+  labels:
+    app: sso-controller
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "14023"
+    prometheus.io/path: "/metrics"
+spec:
+  type: LoadBalancer
+  selector:
+    app: sso-controller
+  ports:
+    - name: http-rest-grpc
+      port: 14023
+      targetPort: 14023
+    - name: public-grpc
+      port: 15023
+      targetPort: 15023

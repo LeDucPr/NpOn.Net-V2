@@ -1,0 +1,1212 @@
+# ==============================================================================
+# GRAFANA — Namespace: npon-observability
+# Web UI: LoadBalancer :3000 (credentials match live npon-v2: npon_grafana / npon_grafana_pass)
+# Zero-Config Provisioning:
+#   - Datasources: Prometheus (default), Loki, ClickHouse Native (np_on_db)
+#   - Default Home Dashboard: /var/lib/grafana/dashboards/npon-trace-explorer-dashboard.json
+#   - Dual Linked Dashboards:
+#       1. npon-trace-explorer (ClickHouse FINAL + Saga TraceId Timeline + Prometheus 3-Part/WAL/Saga + ZSTD)
+#       2. npon-pod-logs       (Loki Multi-Namespace Pod & Infrastructure Logs)
+# ==============================================================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-secret
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+type: Opaque
+stringData:
+  GF_SECURITY_ADMIN_USER: "npon_grafana"
+  GF_SECURITY_ADMIN_PASSWORD: "npon_grafana_pass"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.npon-observability.svc.cluster.local:9090
+        isDefault: true
+        editable: true
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki.npon-observability.svc.cluster.local:3100
+        editable: true
+      - name: ClickHouse
+        uid: clickhouse
+        type: grafana-clickhouse-datasource
+        access: proxy
+        jsonData:
+          defaultDatabase: np_on_db
+          port: 9000
+          protocol: native
+          server: clickhouse.npon-data.svc.cluster.local
+          username: default
+        secureJsonData:
+          password: password
+        editable: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-provider
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: 'NpOn Observability'
+        orgId: 1
+        folder: 'NpOn'
+        folderUid: 'npon-observability'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards
+          foldersFromFilesStructure: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-npon-dashboards
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  npon-trace-explorer-dashboard.json: |
+    {
+      "annotations": {
+        "list": [
+          {
+            "builtIn": 1,
+            "datasource": {
+              "type": "grafana",
+              "uid": "-- Grafana --"
+            },
+            "enable": true,
+            "hide": true,
+            "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts",
+            "type": "dashboard"
+          }
+        ]
+      },
+      "description": "NpOn.Net-V2 Distributed Trace, Saga & Log Explorer — ClickHouse ReplacingMergeTree FINAL deduplicated tracing, Saga TraceId timeline, Prometheus 3-partition/WAL/Saga metrics, and ZSTD storage analytics.",
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "id": null,
+      "links": [
+        {
+          "icon": "external link",
+          "tags": [],
+          "targetBlank": true,
+          "title": "Open Pod Logs (Loki)",
+          "type": "link",
+          "url": "/d/npon-pod-logs?var-search=${trace_id}"
+        }
+      ],
+      "liveNow": false,
+      "panels": [
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+          "id": 1,
+          "title": "Distributed Trace & Saga Timeline (ClickHouse FINAL)",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Enter W3C TraceId, CorrelationId (NP-...), or SagaId in the filter bar above (or click request_id / trace_id) to inspect the full chronological hop chain across HTTP -> gRPC -> Kafka/RabbitMQ -> Saga Outbox/Inbox -> DB. Auto-switches to ASC when trace_id is provided.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byName", "options": "level" },
+                "properties": [
+                  { "id": "custom.width", "value": 80 },
+                  { "id": "custom.cellOptions", "value": { "mode": "basic", "type": "color-background" } },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "ERROR": { "color": "dark-red", "index": 0, "text": "ERROR" },
+                          "INFO": { "color": "dark-green", "index": 2, "text": "INFO" },
+                          "WARN": { "color": "dark-orange", "index": 1, "text": "WARN" }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": { "id": "byName", "options": "channel" },
+                "properties": [
+                  { "id": "custom.width", "value": 95 },
+                  { "id": "custom.cellOptions", "value": { "type": "color-text" } },
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "options": {
+                          "AppLog": { "color": "light-orange", "index": 5 },
+                          "Audit": { "color": "super-light-green", "index": 6 },
+                          "DB": { "color": "light-green", "index": 4 },
+                          "HTTP": { "color": "light-blue", "index": 0 },
+                          "Kafka": { "color": "light-red", "index": 3 },
+                          "RabbitMQ": { "color": "light-yellow", "index": 2 },
+                          "Saga": { "color": "super-light-purple", "index": 7 },
+                          "gRPC": { "color": "light-purple", "index": 1 }
+                        },
+                        "type": "value"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": { "id": "byName", "options": "request_id" },
+                "properties": [
+                  { "id": "custom.width", "value": 230 },
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "targetBlank": false,
+                        "title": "Trace full request / Saga timeline",
+                        "url": "/d/npon-trace-explorer?var-trace_id=${__value.raw}&${__url_time_range}"
+                      },
+                      {
+                        "targetBlank": true,
+                        "title": "Open Pod stdout/stacktrace in Loki",
+                        "url": "/d/npon-pod-logs?var-search=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": { "id": "byName", "options": "trace_id" },
+                "properties": [
+                  { "id": "custom.width", "value": 260 },
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "targetBlank": false,
+                        "title": "Trace full request / Saga timeline",
+                        "url": "/d/npon-trace-explorer?var-trace_id=${__value.raw}&${__url_time_range}"
+                      },
+                      {
+                        "targetBlank": true,
+                        "title": "Open Pod stdout/stacktrace in Loki",
+                        "url": "/d/npon-pod-logs?var-search=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": { "id": "byName", "options": "duration_ms" },
+                "properties": [
+                  { "id": "unit", "value": "ms" },
+                  { "id": "custom.width", "value": 100 }
+                ]
+              },
+              {
+                "matcher": { "id": "byName", "options": "service" },
+                "properties": [{ "id": "custom.width", "value": 150 }]
+              },
+              {
+                "matcher": { "id": "byName", "options": "message" },
+                "properties": [{ "id": "custom.width", "value": 360 }]
+              },
+              {
+                "matcher": { "id": "byName", "options": "error_message" },
+                "properties": [
+                  { "id": "custom.width", "value": 320 },
+                  { "id": "custom.inspect", "value": true }
+                ]
+              }
+            ]
+          },
+          "gridPos": { "h": 12, "w": 24, "x": 0, "y": 1 },
+          "id": 2,
+          "options": {
+            "cellHeight": "sm",
+            "footer": { "countRows": true, "fields": "", "reducer": ["count"], "show": true },
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    created_at AS time,\n    multiIf(severity_bucket = 3, 'ERROR', severity_bucket = 2, 'WARN', 'INFO') AS level,\n    multiIf(\n        startsWith(action_name, 'Saga') OR positionCaseInsensitive(source, 'Saga') > 0, 'Saga',\n        startsWith(action_name, 'RMQ '), 'RabbitMQ',\n        startsWith(action_name, 'Kafka '), 'Kafka',\n        log_type = 1, 'HTTP',\n        log_type = 2, 'gRPC',\n        log_type = 3, 'DB',\n        log_type = 4, 'Audit',\n        'AppLog'\n    ) AS channel,\n    if(service_name = '', '(unknown)', service_name) AS service,\n    if(correlation_id != '', correlation_id, trace_id) AS request_id,\n    trace_id,\n    action_name AS action,\n    query_code,\n    status_code,\n    round(duration_ms, 1) AS duration_ms,\n    error_code,\n    error_message,\n    message,\n    account_id,\n    client_ip\nFROM np_on_db.system_log FINAL\nWHERE $__timeFilter(created_at)\n  AND severity_bucket IN (${severity_level})\n  AND ('${service_name:raw}' = '$__all' OR service_name IN (${service_name:singlequote}))\n  AND (trimBoth(${trace_id:singlequote}) = ''\n       OR trace_id = trimBoth(${trace_id:singlequote})\n       OR correlation_id = trimBoth(${trace_id:singlequote})\n       OR positionCaseInsensitive(trace_id, trimBoth(${trace_id:singlequote})) > 0\n       OR positionCaseInsensitive(correlation_id, trimBoth(${trace_id:singlequote})) > 0)\n  AND (trimBoth(${account_id:singlequote}) = ''\n       OR positionCaseInsensitive(account_id, trimBoth(${account_id:singlequote})) > 0)\n  AND (trimBoth(${search:singlequote}) = ''\n       OR positionCaseInsensitive(action_name, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(message, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(error_message, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(query_code, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(source, trimBoth(${search:singlequote})) > 0)\nORDER BY if(trimBoth(${trace_id:singlequote}) != '', toUnixTimestamp64Milli(toDateTime64(created_at, 3)), -toUnixTimestamp64Milli(toDateTime64(created_at, 3))) ASC\nLIMIT 200\nSETTINGS do_not_merge_across_partitions_select_final = 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Saga & Distributed Trace Timeline (ClickHouse FINAL — Deduplicated)",
+          "type": "table"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 13 },
+          "id": 3,
+          "title": "ClickHouse Analytics — 1m Stats, P95 Slowest Actions, Slow Requests & Service Summary",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Queries np_on_db.mv_system_log_1m_stats SummingMergeTree materialized view using exact columns bucket_minute and total_count.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+          "id": 4,
+          "options": {
+            "legend": { "calcs": ["sum", "mean", "max"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 0,
+              "queryType": "timeseries",
+              "rawSql": "SELECT\n    bucket_minute AS time,\n    concat('severity=', multiIf(severity_bucket = 3, 'error', severity_bucket = 2, 'warning', 'normal'), ' service=', service_name) AS metric,\n    sum(total_count) AS total_count,\n    sum(error_count) AS error_count,\n    sum(warning_count) AS warning_count\nFROM np_on_db.mv_system_log_1m_stats\nWHERE $__timeFilter(bucket_minute)\nGROUP BY time, severity_bucket, service_name\nORDER BY time ASC",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse 1m Volume by Severity & Service (mv_system_log_1m_stats)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Per-service total requests, error rate, warning count, and P50/P95/Max latency (ClickHouse FINAL).",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": false
+              }
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byName", "options": "p95_ms" },
+                "properties": [{ "id": "unit", "value": "ms" }]
+              },
+              {
+                "matcher": { "id": "byName", "options": "avg_ms" },
+                "properties": [{ "id": "unit", "value": "ms" }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+          "id": 5,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    if(service_name = '', '(unknown)', service_name) AS service,\n    count() AS total_events,\n    countIf(severity_bucket = 3) AS errors,\n    countIf(severity_bucket = 2) AS warnings,\n    round(countIf(severity_bucket = 3) * 100.0 / greatest(count(), 1), 2) AS error_pct,\n    round(avg(duration_ms), 1) AS avg_ms,\n    round(quantile(0.95)(duration_ms), 1) AS p95_ms,\n    round(max(duration_ms), 1) AS max_ms\nFROM np_on_db.system_log FINAL\nWHERE $__timeFilter(created_at)\nGROUP BY service\nORDER BY errors DESC, total_events DESC\nSETTINGS do_not_merge_across_partitions_select_final = 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Per-Service Error & Latency Summary (FINAL)",
+          "type": "table"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Top 20 slowest actions ranked by P95 duration (ClickHouse FINAL).",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": false
+              }
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byName", "options": "p95_ms" },
+                "properties": [{ "id": "unit", "value": "ms" }]
+              },
+              {
+                "matcher": { "id": "byName", "options": "avg_ms" },
+                "properties": [{ "id": "unit", "value": "ms" }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 22 },
+          "id": 6,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    if(service_name = '', '(unknown)', service_name) AS service,\n    action_name AS action,\n    count() AS calls,\n    countIf(severity_bucket = 3) AS errors,\n    round(avg(duration_ms), 1) AS avg_ms,\n    round(quantile(0.95)(duration_ms), 1) AS p95_ms,\n    round(max(duration_ms), 1) AS max_ms\nFROM np_on_db.system_log FINAL\nWHERE $__timeFilter(created_at)\n  AND action_name != ''\nGROUP BY service, action\nORDER BY p95_ms DESC\nLIMIT 20\nSETTINGS do_not_merge_across_partitions_select_final = 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Top 20 Slowest Actions by P95 (FINAL)",
+          "type": "table"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Individual requests or Saga steps taking >= 2000ms (ClickHouse FINAL).",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byName", "options": "trace_id" },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "targetBlank": false,
+                        "title": "Trace slow request",
+                        "url": "/d/npon-trace-explorer?var-trace_id=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": { "id": "byName", "options": "duration_ms" },
+                "properties": [{ "id": "unit", "value": "ms" }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 22 },
+          "id": 7,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    created_at AS time,\n    service_name AS service,\n    action_name AS action,\n    round(duration_ms, 1) AS duration_ms,\n    status_code,\n    trace_id,\n    error_code\nFROM np_on_db.system_log FINAL\nWHERE $__timeFilter(created_at)\n  AND duration_ms >= 2000\nORDER BY duration_ms DESC\nLIMIT 50\nSETTINGS do_not_merge_across_partitions_select_final = 1",
+              "refId": "A"
+            }
+          ],
+          "title": "Slow Requests >= 2000ms (FINAL)",
+          "type": "table"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 30 },
+          "id": 8,
+          "title": "Prometheus — Tracker 3-Partition Pipeline, WAL Fallback & Saga Metrics",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 4, "x": 0, "y": 31 },
+          "id": 9,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(npon_tracker_logs_ingested_total[5m])) or vector(0)",
+              "legendFormat": "Ingested/s",
+              "refId": "A"
+            }
+          ],
+          "title": "Tracker Ingestion Rate",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1000 },
+                  { "color": "red", "value": 5000 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 4, "x": 4, "y": 31 },
+          "id": 10,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_tracker_queue_depth{severity_bucket=\"error\"}) or vector(0)",
+              "legendFormat": "Error Queue Depth",
+              "refId": "A"
+            }
+          ],
+          "title": "Error Queue Depth",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 4, "x": 8, "y": 31 },
+          "id": 11,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(increase(npon_tracker_logs_dropped_total{severity_bucket=\"error\"}[5m])) or vector(0)",
+              "legendFormat": "Error Dropped (5m)",
+              "refId": "A"
+            }
+          ],
+          "title": "Error Dropped (5m Delta)",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 4, "x": 12, "y": 31 },
+          "id": 12,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(rate(npon_tracker_logs_persisted_total[5m])) or vector(0)",
+              "legendFormat": "Persisted/s",
+              "refId": "A"
+            }
+          ],
+          "title": "Tracker Persisted Rate",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "orange", "value": 1 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 4, "x": 16, "y": 31 },
+          "id": 13,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_service_tracker_fallback_total) or vector(0)",
+              "legendFormat": "WAL Spooled",
+              "refId": "A"
+            }
+          ],
+          "title": "NDJSON WAL Spooled",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "thresholds" },
+              "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 4, "w": 4, "x": 20, "y": 31 },
+          "id": 14,
+          "options": {
+            "colorMode": "value",
+            "graphMode": "area",
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum(npon_service_tracker_wal_replayed_total) or vector(0)",
+              "legendFormat": "WAL Replayed",
+              "refId": "A"
+            }
+          ],
+          "title": "NDJSON WAL Replayed",
+          "type": "stat"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 20,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "ops"
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byRegexp", "options": ".*error.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*warning.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+              },
+              {
+                "matcher": { "id": "byRegexp", "options": ".*normal.*" },
+                "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }]
+              }
+            ]
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 35 },
+          "id": 15,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket) (rate(npon_tracker_logs_ingested_total{severity_bucket=~\"$severity_bucket\"}[1m]))",
+              "legendFormat": "{{severity_bucket}} ingested/s",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (service, protocol, severity_bucket) (rate(npon_service_requests_total[1m]))",
+              "legendFormat": "{{service}} {{protocol}} ({{severity_bucket}})",
+              "refId": "B"
+            }
+          ],
+          "title": "3-Partition Ingestion & Per-Service Request Rate",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "showPoints": "never"
+              },
+              "unit": "ms"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 35 },
+          "id": 16,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "histogram_quantile(0.95, sum by (le, service, protocol) (rate(npon_service_request_duration_ms_bucket[5m])))",
+              "legendFormat": "{{service}} {{protocol}} P95 (ms)",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_batch_flush_duration_ms{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "Tracker flush {{severity_bucket}} (ms)",
+              "refId": "B"
+            }
+          ],
+          "title": "Service P95 Latency & Tracker Batch Flush Duration (ms)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60,
+                "lineWidth": 1,
+                "showPoints": "never"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 43 },
+          "id": 17,
+          "options": {
+            "legend": { "calcs": ["sum", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (service, stage) (increase(npon_service_saga_events_total[5m]))",
+              "legendFormat": "{{service}} / {{stage}}",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (service) (increase(npon_service_tracker_flush_errors_total[5m]))",
+              "legendFormat": "{{service}} flush errors (5m)",
+              "refId": "B"
+            }
+          ],
+          "title": "Saga Lifecycle Events & Client Flush Errors (5m)",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 25,
+                "lineInterpolation": "stepAfter",
+                "lineWidth": 2,
+                "showPoints": "never",
+                "thresholdsStyle": { "mode": "line" }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 5000 }
+                ]
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 43 },
+          "id": 18,
+          "options": {
+            "legend": { "calcs": ["mean", "max", "lastNotNull"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "npon_tracker_queue_depth{severity_bucket=~\"$severity_bucket\"}",
+              "legendFormat": "{{severity_bucket}} queue depth",
+              "refId": "A"
+            },
+            {
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "expr": "sum by (severity_bucket) (increase(npon_tracker_logs_dropped_total{severity_bucket=~\"$severity_bucket\"}[5m]))",
+              "legendFormat": "{{severity_bucket}} dropped (5m)",
+              "refId": "B"
+            }
+          ],
+          "title": "Queue Depth & Dropped Logs per Partition",
+          "type": "timeseries"
+        },
+        {
+          "collapsed": false,
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 50 },
+          "id": 19,
+          "title": "ClickHouse Storage & ZSTD Compression Health",
+          "type": "row"
+        },
+        {
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "description": "Physical ClickHouse partition sizes and ZSTD compression ratios for np_on_db.system_log.",
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "cellOptions": { "type": "auto" },
+                "inspect": false
+              }
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 6, "w": 24, "x": 0, "y": 51 },
+          "id": 20,
+          "options": {
+            "cellHeight": "sm",
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+              "editorType": "sql",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT\n    partition,\n    sum(rows) AS total_rows,\n    formatReadableSize(sum(bytes_on_disk)) AS compressed_size,\n    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,\n    round(sum(data_uncompressed_bytes) / greatest(sum(bytes_on_disk), 1), 2) AS compression_ratio,\n    count() AS active_parts\nFROM system.parts\nWHERE database = 'np_on_db'\n  AND table = 'system_log'\n  AND active = 1\nGROUP BY partition\nORDER BY partition DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "ClickHouse Physical Partitions & ZSTD Compression Ratio (system_log)",
+          "type": "table"
+        }
+      ],
+      "refresh": "15s",
+      "schemaVersion": 39,
+      "style": "dark",
+      "tags": ["npon", "trace", "saga", "tracker", "clickhouse", "prometheus", "observability"],
+      "templating": {
+        "list": [
+          {
+            "current": { "selected": false, "text": "", "value": "" },
+            "hide": 0,
+            "label": "Trace ID / Correlation ID / Saga ID",
+            "name": "trace_id",
+            "options": [{ "selected": true, "text": "", "value": "" }],
+            "query": "",
+            "skipUrlSync": false,
+            "type": "textbox"
+          },
+          {
+            "current": { "selected": false, "text": "", "value": "" },
+            "hide": 0,
+            "label": "Account ID",
+            "name": "account_id",
+            "options": [{ "selected": true, "text": "", "value": "" }],
+            "query": "",
+            "skipUrlSync": false,
+            "type": "textbox"
+          },
+          {
+            "current": { "selected": false, "text": "", "value": "" },
+            "hide": 0,
+            "label": "Search (Action / Message / Error / QueryCode)",
+            "name": "search",
+            "options": [{ "selected": true, "text": "", "value": "" }],
+            "query": "",
+            "skipUrlSync": false,
+            "type": "textbox"
+          },
+          {
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+            "definition": "SELECT DISTINCT service_name FROM np_on_db.system_log FINAL WHERE service_name != '' ORDER BY service_name SETTINGS do_not_merge_across_partitions_select_final = 1",
+            "hide": 0,
+            "includeAll": true,
+            "label": "Service",
+            "multi": true,
+            "name": "service_name",
+            "query": "SELECT DISTINCT service_name FROM np_on_db.system_log FINAL WHERE service_name != '' ORDER BY service_name SETTINGS do_not_merge_across_partitions_select_final = 1",
+            "refresh": 2,
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "hide": 0,
+            "includeAll": true,
+            "label": "Severity (ClickHouse)",
+            "multi": true,
+            "name": "severity_level",
+            "options": [
+              { "selected": false, "text": "ERROR", "value": "3" },
+              { "selected": false, "text": "WARN", "value": "2" },
+              { "selected": false, "text": "INFO", "value": "1" }
+            ],
+            "query": "ERROR : 3, WARN : 2, INFO : 1",
+            "skipUrlSync": false,
+            "type": "custom"
+          },
+          {
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "hide": 0,
+            "includeAll": true,
+            "label": "Severity Bucket (Prometheus)",
+            "multi": true,
+            "name": "severity_bucket",
+            "options": [
+              { "selected": false, "text": "error", "value": "error" },
+              { "selected": false, "text": "warning", "value": "warning" },
+              { "selected": false, "text": "normal", "value": "normal" }
+            ],
+            "query": "error,warning,normal",
+            "skipUrlSync": false,
+            "type": "custom"
+          }
+        ]
+      },
+      "time": { "from": "now-1h", "to": "now" },
+      "timepicker": {},
+      "timezone": "Asia/Ho_Chi_Minh",
+      "title": "NpOn.Net-V2 Trace, Saga & Log Explorer",
+      "uid": "npon-trace-explorer",
+      "version": 2,
+      "weekStart": ""
+    }
+  npon-pod-logs-dashboard.json: |
+    {
+      "annotations": { "list": [] },
+      "description": "Live Kubernetes Pod & Infrastructure stdout/stderr logs across all NpOn.Net-V2 namespaces (npon-apps, npon-data, npon-messaging, npon-observability) via Loki + Promtail.",
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "id": null,
+      "links": [
+        {
+          "icon": "external link",
+          "tags": [],
+          "targetBlank": false,
+          "title": "Back to Trace & Saga Explorer (ClickHouse)",
+          "type": "link",
+          "url": "/d/npon-trace-explorer?var-trace_id=${search}"
+        }
+      ],
+      "liveNow": true,
+      "panels": [
+        {
+          "datasource": { "type": "loki", "uid": "loki" },
+          "fieldConfig": {
+            "defaults": {
+              "custom": { "drawStyle": "bars", "fillOpacity": 70, "lineWidth": 1 },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 6, "w": 24, "x": 0, "y": 0 },
+          "id": 1,
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "datasource": { "type": "loki", "uid": "loki" },
+              "expr": "sum by (namespace, container) (count_over_time({namespace=~\"$namespace\", container=~\"$container\"} |= \"$search\" [1m]))",
+              "legendFormat": "{{namespace}}/{{container}}",
+              "refId": "A"
+            }
+          ],
+          "title": "Log Lines / Minute by Namespace & Container",
+          "type": "timeseries"
+        },
+        {
+          "datasource": { "type": "loki", "uid": "loki" },
+          "gridPos": { "h": 18, "w": 24, "x": 0, "y": 6 },
+          "id": 2,
+          "options": {
+            "dedupStrategy": "none",
+            "enableLogDetails": true,
+            "prettifyLogMessage": false,
+            "showCommonLabels": false,
+            "showLabels": true,
+            "showTime": true,
+            "sortOrder": "Descending",
+            "wrapLogMessage": true
+          },
+          "targets": [
+            {
+              "datasource": { "type": "loki", "uid": "loki" },
+              "expr": "{namespace=~\"$namespace\", container=~\"$container\"} |= \"$search\"",
+              "refId": "A"
+            }
+          ],
+          "title": "NpOn Live Multi-Namespace Pod Logs (Filter by TraceId / SagaId / Keyword)",
+          "type": "logs"
+        }
+      ],
+      "refresh": "10s",
+      "schemaVersion": 39,
+      "style": "dark",
+      "tags": ["npon", "loki", "pods", "logs", "trace"],
+      "templating": {
+        "list": [
+          {
+            "allValue": "npon-.+",
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "hide": 0,
+            "includeAll": true,
+            "label": "Namespace",
+            "multi": true,
+            "name": "namespace",
+            "options": [
+              { "selected": false, "text": "npon-apps", "value": "npon-apps" },
+              { "selected": false, "text": "npon-data", "value": "npon-data" },
+              { "selected": false, "text": "npon-messaging", "value": "npon-messaging" },
+              { "selected": false, "text": "npon-observability", "value": "npon-observability" }
+            ],
+            "query": "npon-apps,npon-data,npon-messaging,npon-observability",
+            "skipUrlSync": false,
+            "type": "custom"
+          },
+          {
+            "allValue": ".+",
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+            "datasource": { "type": "loki", "uid": "loki" },
+            "definition": "label_values({namespace=~\"$namespace\"}, container)",
+            "hide": 0,
+            "includeAll": true,
+            "label": "Container",
+            "multi": true,
+            "name": "container",
+            "query": "label_values({namespace=~\"$namespace\"}, container)",
+            "refresh": 2,
+            "skipUrlSync": false,
+            "sort": 1,
+            "type": "query"
+          },
+          {
+            "current": { "selected": false, "text": "", "value": "" },
+            "hide": 0,
+            "label": "Search (Trace ID / Correlation ID / Saga ID / Text)",
+            "name": "search",
+            "options": [{ "selected": true, "text": "", "value": "" }],
+            "query": "",
+            "skipUrlSync": false,
+            "type": "textbox"
+          }
+        ]
+      },
+      "time": { "from": "now-30m", "to": "now" },
+      "timezone": "Asia/Ho_Chi_Minh",
+      "title": "NpOn.Net-V2 Pod & Infrastructure Logs (Loki)",
+      "uid": "npon-pod-logs",
+      "version": 1
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: observability
+    spec:
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: grafana
+          image: grafana/grafana:10.3.5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+              name: http
+          env:
+            - name: TZ
+              value: "Asia/Ho_Chi_Minh"
+            - name: GF_PANELS_DISABLE_SANITIZE_HTML
+              value: "true"
+            - name: GF_INSTALL_PLUGINS
+              value: "grafana-piechart-panel,grafana-clickhouse-datasource"
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
+              value: "/var/lib/grafana/dashboards/npon-trace-explorer-dashboard.json"
+            - name: GF_SECURITY_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secret
+                  key: GF_SECURITY_ADMIN_USER
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secret
+                  key: GF_SECURITY_ADMIN_PASSWORD
+          volumeMounts:
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources/datasources.yaml
+              subPath: datasources.yaml
+            - name: dashboards-provider
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+              subPath: dashboards.yaml
+            - name: npon-dashboards
+              mountPath: /var/lib/grafana/dashboards/npon-trace-explorer-dashboard.json
+              subPath: npon-trace-explorer-dashboard.json
+            - name: npon-dashboards
+              mountPath: /var/lib/grafana/dashboards/npon-pod-logs-dashboard.json
+              subPath: npon-pod-logs-dashboard.json
+            - name: data
+              mountPath: /var/lib/grafana
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+      volumes:
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+        - name: dashboards-provider
+          configMap:
+            name: grafana-dashboards-provider
+        - name: npon-dashboards
+          configMap:
+            name: grafana-npon-dashboards
+        - name: data
+          persistentVolumeClaim:
+            claimName: grafana-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: npon-observability
+  labels:
+    app: grafana
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  type: LoadBalancer
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000

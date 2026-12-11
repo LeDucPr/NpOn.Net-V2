@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Threading.Channels;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -8,7 +10,8 @@ namespace Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
 
 /// <summary>
 /// Background service that concurrently drains Error, Warning, and Normal channels in batches
-/// and ships them to TrackerService via TrackerLogProtoServiceClient with full exception isolation.
+/// and ships them to TrackerService via TrackerLogProtoServiceClient with Circuit Breaker,
+/// local NDJSON WAL fallback spooling, automatic recovery replay, and graceful shutdown draining.
 /// </summary>
 public sealed class TrackerLogBackgroundFlusher : BackgroundService
 {
@@ -16,17 +19,26 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<TrackerLogBackgroundFlusher> _logger;
     private readonly TrackerPipelineOptions _options;
+    private readonly ITelemetryFallbackSink? _fallbackSink;
+    private readonly TrackerClientMetrics? _metrics;
+
+    private int _consecutiveFailures;
+    private long _circuitOpenUntilUtcTicks;
 
     public TrackerLogBackgroundFlusher(
         TrackerLogChannelPublisher publisher,
         IServiceScopeFactory scopeFactory,
         ILogger<TrackerLogBackgroundFlusher> logger,
-        TrackerPipelineOptions? options = null)
+        TrackerPipelineOptions? options = null,
+        ITelemetryFallbackSink? fallbackSink = null,
+        TrackerClientMetrics? metrics = null)
     {
         _publisher = publisher;
         _scopeFactory = scopeFactory;
         _logger = logger;
         _options = options ?? TrackerPipelineOptions.FromConfiguration();
+        _fallbackSink = fallbackSink;
+        _metrics = metrics;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -35,6 +47,8 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
         {
             return;
         }
+
+        PublishStartupMarker();
 
         Task errorLoop = RunPartitionLoopAsync(
             ETrackerPipelineSeverity.Error,
@@ -54,7 +68,30 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
             TrackerPipelineConstants.NormalFlushIntervalMs,
             stoppingToken);
 
-        await Task.WhenAll(errorLoop, warningLoop, normalLoop).ConfigureAwait(false);
+        Task replayLoop = RunWalReplayLoopAsync(stoppingToken);
+
+        await Task.WhenAll(errorLoop, warningLoop, normalLoop, replayLoop).ConfigureAwait(false);
+    }
+
+    private void PublishStartupMarker()
+    {
+        string traceId = TraceContext.GenerateTraceId();
+        _publisher.TryPublish(new TrackerTelemetryRecord
+        {
+            EventDateUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Level = ETrackerPipelineLogLevel.Information,
+            Source = nameof(TrackerLogBackgroundFlusher),
+            Message = $"Service {_options.ServiceName} started telemetry pipeline (WAL={_options.EnableWalFallback}).",
+            TrackerLogTypes = [ETrackerPipelineLogType.EventLog, ETrackerPipelineLogType.TraceLog],
+            TraceId = traceId,
+            CorrelationId = TraceContext.GenerateCorrelationId(_options.CorrelationPrefix),
+            ServiceName = _options.ServiceName,
+            ActionName = "Service.Started",
+            Category = ETrackerPipelineCategory.BackgroundJob,
+            SeverityBucket = ETrackerPipelineSeverity.Normal,
+            IsSuccess = true,
+            StatusCode = StatusCodes.Status200OK
+        });
     }
 
     private async Task RunPartitionLoopAsync(
@@ -90,7 +127,7 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
 
                 if (batch.Count > 0)
                 {
-                    await FlushBatchAsync(severity, batch, stoppingToken).ConfigureAwait(false);
+                    await FlushBatchWithFallbackAsync(severity, batch, stoppingToken).ConfigureAwait(false);
                 }
             }
         }
@@ -104,6 +141,43 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
         }
 
         await DrainRemainingAsync(severity, reader, maxBatchSize).ConfigureAwait(false);
+    }
+
+    private async Task RunWalReplayLoopAsync(CancellationToken stoppingToken)
+    {
+        if (!_options.EnableWalFallback || _fallbackSink == null)
+            return;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(TrackerPipelineConstants.WalReplayIntervalSeconds), stoppingToken)
+                    .ConfigureAwait(false);
+
+                if (IsCircuitOpen())
+                    continue;
+
+                int replayed = await _fallbackSink.ReplayPendingAsync(
+                    TryShipPrimaryGrpcAsync,
+                    maxFilesPerCycle: 10,
+                    cancellationToken: stoppingToken).ConfigureAwait(false);
+
+                if (replayed > 0)
+                {
+                    _metrics?.TrackWalReplayed(replayed);
+                    _logger.LogInformation("Replayed {Count} telemetry records from NDJSON WAL to TrackerService.", replayed);
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Suppressed WAL replay loop exception.");
+            }
+        }
     }
 
     private static async Task CoalesceBatchAsync(
@@ -152,32 +226,52 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
                 batch.Add(record);
                 if (batch.Count >= maxBatchSize)
                 {
-                    await FlushBatchAsync(severity, batch, drainCts.Token).ConfigureAwait(false);
+                    await FlushBatchWithFallbackAsync(severity, batch, drainCts.Token).ConfigureAwait(false);
                     batch.Clear();
                 }
             }
 
             if (batch.Count > 0)
             {
-                await FlushBatchAsync(severity, batch, drainCts.Token).ConfigureAwait(false);
+                await FlushBatchWithFallbackAsync(severity, batch, drainCts.Token).ConfigureAwait(false);
             }
         }
         catch
         {
-            // Best-effort drain on shutdown; never throw during host stop.
+            // Best-effort drain on shutdown; spool remaining to WAL if enabled.
+            if (batch.Count > 0 && _options.EnableWalFallback && _fallbackSink != null)
+            {
+                await _fallbackSink.WriteFallbackBatchAsync(severity, batch, CancellationToken.None).ConfigureAwait(false);
+            }
         }
     }
 
-    private async Task FlushBatchAsync(
+    private async Task FlushBatchWithFallbackAsync(
         ETrackerPipelineSeverity severity,
-        List<TrackerTelemetryRecord> batch,
+        IReadOnlyList<TrackerTelemetryRecord> batch,
         CancellationToken cancellationToken)
     {
         if (batch.Count == 0)
+            return;
+
+        if (IsCircuitOpen())
         {
+            await SpoolToWalIfEnabledAsync(severity, batch, cancellationToken).ConfigureAwait(false);
             return;
         }
 
+        bool shipped = await TryShipPrimaryGrpcAsync(severity, batch, cancellationToken).ConfigureAwait(false);
+        if (!shipped)
+        {
+            await SpoolToWalIfEnabledAsync(severity, batch, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task<bool> TryShipPrimaryGrpcAsync(
+        ETrackerPipelineSeverity severity,
+        IReadOnlyList<TrackerTelemetryRecord> batch,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var pushCommand = new TrackerLogsPushCommand();
@@ -190,25 +284,64 @@ public sealed class TrackerLogBackgroundFlusher : BackgroundService
             var client = scope.ServiceProvider.GetService<TrackerLogProtoService.TrackerLogProtoServiceClient>();
             if (client == null)
             {
-                return;
+                return false;
             }
 
             var deadline = DateTime.UtcNow.AddSeconds(TrackerPipelineConstants.PushRpcTimeoutSeconds);
             await client.PushLogsAsync(pushCommand, deadline: deadline, cancellationToken: cancellationToken)
                 .ResponseAsync
                 .ConfigureAwait(false);
+
+            Interlocked.Exchange(ref _consecutiveFailures, 0);
+            Volatile.Write(ref _circuitOpenUntilUtcTicks, 0);
+            _metrics?.TrackFlushed(batch.Count);
+            return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Shutdown cancellation.
+            return false;
         }
         catch (Exception ex)
         {
+            _metrics?.TrackFlushError();
+            int failures = Interlocked.Increment(ref _consecutiveFailures);
+            int threshold = Math.Max(1, _options.CircuitBreakerFailureThreshold);
+            if (failures >= threshold)
+            {
+                int openSeconds = Math.Max(5, _options.CircuitBreakerOpenSeconds);
+                long openUntil = DateTime.UtcNow.AddSeconds(openSeconds).Ticks;
+                Volatile.Write(ref _circuitOpenUntilUtcTicks, openUntil);
+            }
+
             _logger.LogWarning(
                 ex,
-                "Failed to flush {Count} telemetry records for severity partition {Severity} to TrackerService.",
+                "Failed to flush {Count} telemetry records for severity partition {Severity} to TrackerService (failures={Failures}).",
                 batch.Count,
-                severity);
+                severity,
+                failures);
+            return false;
         }
+    }
+
+    private async Task SpoolToWalIfEnabledAsync(
+        ETrackerPipelineSeverity severity,
+        IReadOnlyList<TrackerTelemetryRecord> batch,
+        CancellationToken cancellationToken)
+    {
+        if (!_options.EnableWalFallback || _fallbackSink == null)
+            return;
+
+        bool spooled = await _fallbackSink.WriteFallbackBatchAsync(severity, batch, cancellationToken)
+            .ConfigureAwait(false);
+        if (spooled)
+        {
+            _metrics?.TrackFallbackSpool(batch.Count);
+        }
+    }
+
+    private bool IsCircuitOpen()
+    {
+        long openUntilTicks = Volatile.Read(ref _circuitOpenUntilUtcTicks);
+        return openUntilTicks > 0 && DateTime.UtcNow.Ticks < openUntilTicks;
     }
 }

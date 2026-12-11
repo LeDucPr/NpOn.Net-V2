@@ -3,7 +3,9 @@ using Common.Applications.ApplicationsExtensions.NpOn.KafkaAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.PostgresAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.RabbitMqAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.RedisAppExtUse;
+using Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.ZeroMqAppExtUse;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonApplication.Services;
 using Common.Applications.NpOn.CommonHttpApplication;
@@ -73,6 +75,24 @@ public sealed class Program : HttpCommonProgram
                     s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountPermissionProtoService.AccountPermissionProtoServiceClient>(url);
                     s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountGroupProtoService.AccountGroupProtoServiceClient>(url);
                 });
+
+            int grpcPort = EApplicationConfiguration.HostPort.GetAppSettingConfig().AsDefaultInt();
+            if (grpcPort <= 0) grpcPort = 40004;
+            int metricsPort = int.TryParse(Environment.GetEnvironmentVariable("MetricsPort"), out int parsedMetricsPort) && parsedMetricsPort > 0
+                ? parsedMetricsPort
+                : 40104;
+
+            services.Configure<KestrelServerOptions>(options =>
+            {
+                options.ListenAnyIP(grpcPort, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http2;
+                });
+                options.ListenAnyIP(metricsPort, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http1;
+                });
+            });
         }
 
         // Register ObjectPoolStore and pre-allocate PostgresResultSetWrapper
@@ -103,6 +123,8 @@ public sealed class Program : HttpCommonProgram
             services.AddSingleton<AccountSaveLogoutRabbitMqConsumer>()
                 .AddHostedService<ConsumerHostedService<AccountSaveLogoutRabbitMqConsumer>>();
         }
+
+        services.AddTrackerLogPipeline();
 
         services.AddNpOnSaga(opt => opt.DefaultMaxOccRetries = 3)
             .WithPostgreSqlOutbox()
@@ -171,6 +193,7 @@ public sealed class Program : HttpCommonProgram
         app.MapGrpcService<AuthenticationService>();
         app.MapGrpcService<AccountPermissionService>();
         app.MapGrpcService<AccountGroupService>();
+        app.MapTrackerClientMetrics();
         return Task.CompletedTask;
     }
 }

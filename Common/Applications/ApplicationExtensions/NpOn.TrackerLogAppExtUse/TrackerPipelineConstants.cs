@@ -106,28 +106,36 @@ public static class TrackerPipelineConstants
 
     public const int PushRpcTimeoutSeconds = 10;
     public const int ShutdownDrainTimeoutSeconds = 3;
+    public const int CircuitBreakerFailureThreshold = 3;
+    public const int CircuitBreakerOpenSeconds = 30;
+    public const int WalReplayIntervalSeconds = 5;
 
     public const int MaxCaptureBodyChars = 8_192;
+    public const int MaxCaptureBodyBytes = 32_768;
     public const int MaxInputPayloadLength = 4_096;
     public const int MaxOutputSummaryLength = 2_048;
     public const int MaxErrorMessageLength = 4_096;
     public const int MaxMessageLength = 2_048;
     public const int MaxAttributeValueLength = 1_024;
 
+    public const int HttpSwitchingProtocolsStatusCode = 101;
     public const int HttpClientErrorMinStatusCode = 400;
     public const int HttpServerErrorMinStatusCode = 500;
-    public const double DefaultSlowRequestWarningThresholdMs = 1_000.0;
+    public const double DefaultSlowRequestWarningThresholdMs = 2_000.0;
     public const double DefaultSlowGrpcWarningThresholdMs = 1_000.0;
 
     public const string MaskedValue = "***";
     public const string TruncatedSuffix = "...[truncated]";
     public const string DefaultServiceName = "Gateway";
+    public const string DefaultCorrelationPrefix = "NP";
     public const string LocalhostIpv4 = "127.0.0.1";
     public const string LoopbackIpv6 = "::1";
 
+    public const string TraceparentHeader = "traceparent";
     public const string TraceIdHeader = "X-Trace-Id";
     public const string CorrelationIdHeader = "X-Correlation-Id";
     public const string RequestIdHeader = "X-Request-Id";
+    public const string AccountIdHeader = "X-Account-Id";
     public const string ProcessUidHeader = "X-Process-Uid";
     public const string ForwardedForHeader = "X-Forwarded-For";
 

@@ -1,0 +1,39 @@
+# ==============================================================================
+# NpOn.Net-V2 — Multi-Namespace Isolation Topology (Rancher k3s)
+# Modeled on facare-aiot-backend clean infra vs app separation:
+#   - npon-data          : Stateful Databases (PostgreSQL, ClickHouse, ScyllaDB, MySQL, MongoDB)
+#   - npon-messaging     : Cache & Message Brokers (Dragonfly, RabbitMQ, Redpanda Kafka + Console)
+#   - npon-observability : Telemetry Stack (Prometheus, Alertmanager, Loki, Promtail, Grafana)
+#   - npon-apps          : Application Services (SSO Gateway, Account, General, Tracker)
+# ==============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: npon-data
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: npon-messaging
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: messaging
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: npon-observability
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: npon-apps
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps

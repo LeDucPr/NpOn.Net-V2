@@ -1,6 +1,8 @@
 using Common.Applications.ApplicationsExtensions.NpOn.AddGrpcAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.PostgresAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.RedisAppExtUse;
+using Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonHttpApplication;
 using Common.Extensions.NpOn.CommonEnums;
@@ -53,6 +55,24 @@ public sealed class Program : HttpCommonProgram
                     sp.GetRequiredService<IInterServiceTokenService>(),
                     serviceName))
                 .AddConnectService(new GeneralServiceClientResolver(), null, EUrlConfiguration.GeneralServiceUrl);
+
+            int grpcPort = EApplicationConfiguration.HostPort.GetAppSettingConfig().AsDefaultInt();
+            if (grpcPort <= 0) grpcPort = 40000;
+            int metricsPort = int.TryParse(Environment.GetEnvironmentVariable("MetricsPort"), out int parsedMetricsPort) && parsedMetricsPort > 0
+                ? parsedMetricsPort
+                : 40100;
+
+            services.Configure<KestrelServerOptions>(options =>
+            {
+                options.ListenAnyIP(grpcPort, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http2;
+                });
+                options.ListenAnyIP(metricsPort, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http1;
+                });
+            });
         }
 
         // Register ObjectPoolStore and pre-allocate PostgresResultSetWrapper
@@ -79,6 +99,8 @@ public sealed class Program : HttpCommonProgram
             services.AddHostedService<HostingApp>();
         }
 
+        services.AddTrackerLogPipeline();
+
         services.AddTransient<IFldMasterService, FldMasterService>();
 
         return Task.CompletedTask;
@@ -91,6 +113,7 @@ public sealed class Program : HttpCommonProgram
 
         app.MapGrpcService<FldMasterService>();
         app.MapGrpcService<FldMasterProtoGrpcService>();
+        app.MapTrackerClientMetrics();
         return Task.CompletedTask;
     }
 }

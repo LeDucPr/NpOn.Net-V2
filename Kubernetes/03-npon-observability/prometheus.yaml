@@ -1,0 +1,265 @@
+# ==============================================================================
+# PROMETHEUS — Namespace: npon-observability
+# Service DNS: prometheus.npon-observability.svc.cluster.local:9090
+# Scrapes full NpOn.Net-V2 fleet across namespaces:
+#   - npon-apps      : sso-controller:14023, account-service:40104, general-service:40100, tracker-service:40013
+#   - npon-data      : clickhouse:9363, scylla:9180
+#   - npon-messaging : rabbitmq-metrics:15692, redpanda:9644
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: npon-observability
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      scrape_timeout: 10s
+      evaluation_interval: 15s
+      external_labels:
+        environment: 'local'
+        cluster: 'npon-v2'
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ['alertmanager.npon-observability.svc.cluster.local:9093']
+    rule_files:
+      - "/etc/prometheus/rules/*.yml"
+    scrape_configs:
+      - job_name: 'prometheus'
+        scrape_interval: 10s
+        static_configs:
+          - targets: ['localhost:9090']
+            labels:
+              service: 'prometheus'
+      - job_name: 'npon-tracker-service'
+        metrics_path: /metrics
+        scrape_interval: 15s
+        static_configs:
+          - targets: ['tracker-service.npon-apps.svc.cluster.local:40013']
+            labels:
+              service: 'TrackerService'
+              component: 'telemetry'
+      - job_name: 'npon-gateways'
+        metrics_path: /metrics
+        scrape_interval: 15s
+        honor_labels: true
+        static_configs:
+          - targets: ['sso-controller.npon-apps.svc.cluster.local:14023']
+            labels:
+              service: 'SSO'
+              component: 'gateway'
+      - job_name: 'npon-microservices'
+        metrics_path: /metrics
+        scrape_interval: 15s
+        honor_labels: true
+        static_configs:
+          - targets: ['account-service.npon-apps.svc.cluster.local:40104']
+            labels:
+              service: 'AccountService'
+              component: 'microservice'
+          - targets: ['general-service.npon-apps.svc.cluster.local:40100']
+            labels:
+              service: 'GeneralService'
+              component: 'microservice'
+      - job_name: 'npon-clickhouse'
+        metrics_path: /metrics
+        scrape_interval: 30s
+        static_configs:
+          - targets: ['clickhouse.npon-data.svc.cluster.local:9363']
+            labels:
+              service: 'clickhouse'
+              component: 'data'
+      - job_name: 'npon-scylla'
+        metrics_path: /metrics
+        scrape_interval: 30s
+        static_configs:
+          - targets: ['scylla.npon-data.svc.cluster.local:9180']
+            labels:
+              service: 'scylladb'
+              component: 'data'
+      - job_name: 'npon-rabbitmq'
+        metrics_path: /metrics
+        scrape_interval: 30s
+        static_configs:
+          - targets: ['rabbitmq-metrics.npon-messaging.svc.cluster.local:15692']
+            labels:
+              service: 'rabbitmq'
+              component: 'messaging'
+      - job_name: 'npon-redpanda'
+        metrics_path: /metrics
+        scrape_interval: 30s
+        static_configs:
+          - targets: ['redpanda.npon-messaging.svc.cluster.local:9644']
+            labels:
+              service: 'redpanda'
+              component: 'messaging'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  namespace: npon-observability
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  npon-tracker-alerts.yml: |
+    groups:
+      - name: npon-tracker-log-alerts
+        rules:
+          - alert: HighTrackerErrorRate
+            expr: sum(rate(npon_tracker_logs_ingested_total{severity_bucket="error"}[5m])) > 10
+            for: 2m
+            labels:
+              severity: warning
+              service: TrackerService
+            annotations:
+              summary: "High error log ingestion rate on NpOn.TrackerService"
+              description: "TrackerService error-partition ingestion rate exceeded 10 logs/sec for 2m (current: {{ $value }})."
+          - alert: TrackerErrorLogsDropped
+            expr: increase(npon_tracker_logs_dropped_total{severity_bucket="error"}[5m]) > 0
+            for: 0m
+            labels:
+              severity: critical
+              service: TrackerService
+            annotations:
+              summary: "Error partition logs dropped in NpOn.TrackerService"
+              description: "TrackerService dropped error-partition logs in the last 5m (delta: {{ $value }})."
+          - alert: TrackerErrorQueueBacklog
+            expr: npon_tracker_queue_depth{severity_bucket="error"} > 5000
+            for: 1m
+            labels:
+              severity: warning
+              service: TrackerService
+            annotations:
+              summary: "NpOn.TrackerService error queue backlog > 5000"
+              description: "TrackerService error-partition queue depth is {{ $value }} for over 1m."
+          - alert: TrackerClickHouseDisabled
+            expr: npon_tracker_clickhouse_enabled == 0
+            for: 2m
+            labels:
+              severity: warning
+              service: TrackerService
+            annotations:
+              summary: "NpOn.TrackerService ClickHouse writer is disabled"
+              description: "TrackerService reports npon_tracker_clickhouse_enabled == 0 for > 2m."
+          - alert: NpOnServiceDown
+            expr: up{job=~"npon-gateways|npon-microservices|npon-tracker-service"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "NpOn service {{ $labels.service }} is DOWN"
+              description: "Prometheus cannot scrape /metrics from {{ $labels.service }} ({{ $labels.instance }}) for > 1m."
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: npon-observability
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: npon-observability
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: observability
+    spec:
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.51.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config.file=/etc/prometheus/prometheus.yml"
+            - "--storage.tsdb.path=/prometheus"
+            - "--storage.tsdb.retention.time=15d"
+          ports:
+            - containerPort: 9090
+              name: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus/prometheus.yml
+              subPath: prometheus.yml
+            - name: rules
+              mountPath: /etc/prometheus/rules
+            - name: data
+              mountPath: /prometheus
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: rules
+          configMap:
+            name: prometheus-rules
+        - name: data
+          persistentVolumeClaim:
+            claimName: prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: npon-observability
+  labels:
+    app: prometheus
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  type: LoadBalancer
+  selector:
+    app: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: 9090

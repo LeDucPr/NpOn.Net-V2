@@ -38,6 +38,27 @@ public class SharedGrpcInterceptor(
             if (!string.IsNullOrEmpty(authorizationExt))
                 UpsertHeader(headers, "authorization", authorizationExt);
         }
+
+        // Forward W3C traceparent and correlation headers across gRPC hops
+        ForwardOptionalHeader(requestHeaders, headers, "traceparent", "traceparent");
+        ForwardOptionalHeader(requestHeaders, headers, "X-Trace-Id", "x-trace-id");
+        ForwardOptionalHeader(requestHeaders, headers, "X-Correlation-Id", "x-correlation-id");
+        ForwardOptionalHeader(requestHeaders, headers, "X-Account-Id", "x-account-id");
+        ForwardOptionalHeader(requestHeaders, headers, "X-Process-Uid", "x-process-uid");
+    }
+
+    private static void ForwardOptionalHeader(
+        IHeaderDictionary requestHeaders,
+        Metadata targetHeaders,
+        string sourceKey,
+        string targetKey)
+    {
+        if (requestHeaders.TryGetValue(sourceKey, out var values))
+        {
+            string? val = values.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(val))
+                UpsertHeader(targetHeaders, targetKey, val.Trim());
+        }
     }
 
     private static void UpsertHeader(Metadata headers, string key, string value)

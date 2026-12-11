@@ -56,7 +56,8 @@ public static class NpOnSagaServiceCollectionExtensions
             auditChannel: sp.GetService<SagaAuditChannel>(),
             loggerFactory: sp.GetService<ILoggerFactory>(),
             fieldPlugins: sp.GetServices<ISagaFieldPlugin>(),
-            coreOptions: sp.GetRequiredService<NpOnSagaCoreOptions>()));
+            coreOptions: sp.GetRequiredService<NpOnSagaCoreOptions>(),
+            telemetryObserver: sp.GetService<ISagaTelemetryObserver>()));
         services.TryAddSingleton<ISagaRuntimeAccessor, SagaRuntimeAccessor>();
 
         return new SagaPluginBuilder(services);
@@ -130,7 +131,8 @@ public static class NpOnSagaServiceCollectionExtensions
             postgresFactory: sp.GetService<IPostgresFactoryWrapper>(),
             rabbitMqConnection: sp.GetService<IRabbitMqConnection>(),
             options: sp.GetRequiredService<SagaOutboxRelayOptions>(),
-            logger: sp.GetService<ILogger<SagaOutboxRelayWorker>>()));
+            logger: sp.GetService<ILogger<SagaOutboxRelayWorker>>(),
+            telemetryObserver: sp.GetService<ISagaTelemetryObserver>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SagaOutboxRelayWorker>());
         return builder;
     }
@@ -166,7 +168,8 @@ public static class NpOnSagaServiceCollectionExtensions
             postgresFactory: sp.GetService<IPostgresFactoryWrapper>(),
             clickHouseFactory: sp.GetService<IClickHouseFactoryWrapper>(),
             options: sp.GetRequiredService<SagaAuditFlushOptions>(),
-            logger: sp.GetService<ILogger<SagaAuditFlushWorker>>()));
+            logger: sp.GetService<ILogger<SagaAuditFlushWorker>>(),
+            telemetryObserver: sp.GetService<ISagaTelemetryObserver>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SagaAuditFlushWorker>());
         return builder;
     }

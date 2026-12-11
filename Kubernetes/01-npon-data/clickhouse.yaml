@@ -1,0 +1,243 @@
+# ==============================================================================
+# CLICKHOUSE — Namespace: npon-data
+# Service DNS: clickhouse.npon-data.svc.cluster.local:8123 (HTTP) / :9000 (Native) / :9363 (Prometheus)
+# Pinned image: clickhouse/clickhouse-server:24.8-alpine
+# Auto-initializes np_on_db.system_log + np_on_db.mv_system_log_1m_stats on first boot.
+# Central Grafana lives in namespace npon-observability (no duplicate clickhouse-grafana).
+# ==============================================================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: clickhouse-secret
+  namespace: npon-data
+  labels:
+    app: clickhouse
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+type: Opaque
+stringData:
+  CLICKHOUSE_USER: "default"
+  CLICKHOUSE_PASSWORD: "password"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-init-sql
+  namespace: npon-data
+  labels:
+    app: clickhouse
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+data:
+  01-init-tables.sql: |
+    CREATE DATABASE IF NOT EXISTS np_on_db;
+
+    CREATE TABLE IF NOT EXISTS np_on_db.system_log
+    (
+        id UUID DEFAULT generateUUIDv4(),
+        created_at DateTime64(3) CODEC(Delta(8), ZSTD(1)),
+        event_date Date MATERIALIZED toDate(created_at) CODEC(DoubleDelta, ZSTD(1)),
+        level UInt8 CODEC(ZSTD(1)),
+        log_type Int16 CODEC(ZSTD(1)),
+        source String DEFAULT '' CODEC(ZSTD(1)),
+        message String DEFAULT '' CODEC(ZSTD(3)),
+        process_uid Nullable(UUID),
+        trace_id String DEFAULT '' CODEC(ZSTD(1)),
+        correlation_id String DEFAULT '' CODEC(ZSTD(1)),
+        service_name LowCardinality(String) DEFAULT '' CODEC(ZSTD(1)),
+        action_name LowCardinality(String) DEFAULT '' CODEC(ZSTD(1)),
+        category Int32 DEFAULT 0 CODEC(T64, ZSTD(1)),
+        severity_bucket Int32 DEFAULT 1 CODEC(T64, ZSTD(1)),
+        is_success Bool DEFAULT false,
+        has_warning Bool DEFAULT false,
+        status_code Int32 DEFAULT 0 CODEC(T64, ZSTD(1)),
+        duration_ms Float64 DEFAULT 0 CODEC(Gorilla(8), ZSTD(1)),
+        query_code LowCardinality(String) DEFAULT '' CODEC(ZSTD(1)),
+        error_code LowCardinality(String) DEFAULT '' CODEC(ZSTD(1)),
+        error_message String DEFAULT '' CODEC(ZSTD(3)),
+        input_payload String DEFAULT '' CODEC(ZSTD(3)),
+        output_summary String DEFAULT '' CODEC(ZSTD(3)),
+        client_ip String DEFAULT '' CODEC(ZSTD(1)),
+        account_id String DEFAULT '' CODEC(ZSTD(1)),
+
+        INDEX idx_log_type log_type TYPE minmax GRANULARITY 3,
+        INDEX idx_date event_date TYPE minmax GRANULARITY 3,
+        INDEX idx_trace_id trace_id TYPE bloom_filter(0.01) GRANULARITY 4,
+        INDEX idx_query_code query_code TYPE bloom_filter(0.01) GRANULARITY 4,
+        INDEX idx_error_code error_code TYPE bloom_filter(0.01) GRANULARITY 4,
+        INDEX idx_source source TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4
+    )
+    ENGINE = ReplacingMergeTree(created_at)
+    PARTITION BY (toYYYYMM(created_at), severity_bucket)
+    ORDER BY (severity_bucket, service_name, event_date, created_at, id)
+    TTL toDateTime(created_at) + INTERVAL 14 DAY DELETE WHERE severity_bucket = 1,
+        toDateTime(created_at) + INTERVAL 60 DAY DELETE WHERE severity_bucket = 2,
+        toDateTime(created_at) + INTERVAL 180 DAY DELETE WHERE severity_bucket = 3
+    SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
+
+    CREATE MATERIALIZED VIEW IF NOT EXISTS np_on_db.mv_system_log_1m_stats
+    ENGINE = SummingMergeTree
+    PARTITION BY (toYYYYMM(bucket_minute), severity_bucket)
+    ORDER BY (severity_bucket, service_name, category, bucket_minute)
+    TTL bucket_minute + INTERVAL 180 DAY DELETE
+    SETTINGS index_granularity = 8192
+    AS SELECT
+        toStartOfMinute(created_at) AS bucket_minute,
+        severity_bucket,
+        service_name,
+        category,
+        count() AS total_count,
+        countIf(severity_bucket = 3) AS error_count,
+        countIf(severity_bucket = 2) AS warning_count,
+        sum(duration_ms) AS total_duration_ms
+    FROM np_on_db.system_log
+    GROUP BY
+        bucket_minute,
+        severity_bucket,
+        service_name,
+        category;
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-prometheus-config
+  namespace: npon-data
+  labels:
+    app: clickhouse
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+data:
+  prometheus.xml: |
+    <clickhouse>
+        <prometheus>
+            <endpoint>/metrics</endpoint>
+            <port>9363</port>
+            <metrics>true</metrics>
+            <events>true</events>
+            <asynchronous_metrics>true</asynchronous_metrics>
+        </prometheus>
+    </clickhouse>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: npon-data
+  labels:
+    app: clickhouse
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9363"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: clickhouse
+  ports:
+    - name: http
+      port: 8123
+      targetPort: 8123
+    - name: native
+      port: 9000
+      targetPort: 9000
+    - name: metrics
+      port: 9363
+      targetPort: 9363
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  namespace: npon-data
+  labels:
+    app: clickhouse
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: data
+    spec:
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24.8-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8123
+              name: http
+            - containerPort: 9000
+              name: native
+            - containerPort: 9363
+              name: metrics
+          env:
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-secret
+                  key: CLICKHOUSE_USER
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-secret
+                  key: CLICKHOUSE_PASSWORD
+            - name: CLICKHOUSE_DB
+              value: "np_on_db"
+            - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+              value: "1"
+            - name: TZ
+              value: "UTC"
+          volumeMounts:
+            - name: clickhouse-data
+              mountPath: /var/lib/clickhouse
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d/01-init-tables.sql
+              subPath: 01-init-tables.sql
+            - name: prometheus-config
+              mountPath: /etc/clickhouse-server/config.d/prometheus.xml
+              subPath: prometheus.xml
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "4Gi"
+      volumes:
+        - name: init-sql
+          configMap:
+            name: clickhouse-init-sql
+        - name: prometheus-config
+          configMap:
+            name: clickhouse-prometheus-config
+  volumeClaimTemplates:
+    - metadata:
+        name: clickhouse-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi

@@ -1,8 +1,8 @@
 ﻿# NpOn.Net-V2 Agent Harness Report
-- **Thoi gian chay**: 2026-12-09 09:24:00
+- **Thoi gian chay**: 2026-12-11 00:49:16
 - **Ket qua tong the**: **SUCCESS**
 - **Che do chay**: LiveIntegration=False | IncludeChaos=False | RunBenchmarks=False
-- **Tong thoi gian**: 86.7 giay
+- **Tong thoi gian**: 103.47 giay
 - **Moi truong**: .NET 10.0.200-preview.0.26103.119 | Microsoft Windows NT 10.0.22621.0 | 32 CPU Cores
 
 ---
@@ -11,9 +11,9 @@
 
 | Giai doan | Trang thai | Thoi gian | Chi tiet |
 |---|---|---|---|
-| **1. Kien truc, CPM & Compilation** | PASS | 23201.81 ms | Errors: 0, Warnings: 544, Violations: 0 |
-| **2. Test & Verification** | PASS | 58181.44 ms | Passed: 460/460, Skipped: 0 (Filter: Category!=Integration&Category!=IntegrationLive&Category!=IntegrationChaos) |
-| **3. Hieu nang & Zero-Allocation** | PASS | 4774.23 ms | Suites: 3, MinOps: 196225 ops/s, MaxOps: 31181790 ops/s, Max GC Gen2: 0 |
+| **1. Kien truc, CPM & Compilation** | PASS | 28171.53 ms | Errors: 0, Warnings: 544, Violations: 0 |
+| **2. Test & Verification** | PASS | 70523.53 ms | Passed: 467/467, Skipped: 0 (Filter: Category!=Integration&Category!=IntegrationLive&Category!=IntegrationChaos) |
+| **3. Hieu nang & Zero-Allocation** | PASS | 4247.42 ms | Suites: 3, MinOps: 198834 ops/s, MaxOps: 34118048 ops/s, Max GC Gen2: 0 |
 | **4. De doc cho nguoi** | PASS | - | CLI Dashboard formatted & Markdown exported |
 | **5. Debug & Chuan doan** | PASS | - | IL OpCode stacks balanced, Protocol probes & CPM verified |
 
@@ -35,8 +35,8 @@
 
 | Suite | Iterations | Ops/sec | GC Gen0 / Gen1 / Gen2 | ExactAllocBytes |
 |---|---:|---:|---:|---:|
-| CompiledSagaMetadata_PooledRow | 10000 | 364948 | 0 / 0 / 0 | 1360344 B |
-| CompiledSagaMetadata_UnboxedZeroAlloc | 10000 | 31181790 | 0 / 0 / 0 | 0 B |
-| DynamicObjectMapper_ToList_AccountRModel | 10000 | 196225 | 0 / 0 / 0 | 8640472 B |
+| CompiledSagaMetadata_PooledRow | 10000 | 261190 | 0 / 0 / 0 | 1360192 B |
+| CompiledSagaMetadata_UnboxedZeroAlloc | 10000 | 34118048 | 0 / 0 / 0 | 0 B |
+| DynamicObjectMapper_ToList_AccountRModel | 10000 | 198834 | 0 / 0 / 0 | 8640472 B |
 
 - **3-Way NpOn.OmsDapper**: Ran=False, Ok=True

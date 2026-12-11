@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Security.Claims;
 using System.Text;
-using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HeaderConfig;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -9,8 +8,10 @@ using Microsoft.Extensions.Logging;
 namespace Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
 
 /// <summary>
-/// Gateway HTTP logging middleware that captures request metadata, masked payloads, latency,
-/// client IP, account ID, severity classification, and exceptions, publishing fire-and-forget.
+/// Gateway HTTP logging middleware with strict Singleton-only constructor DI (zero Captive Dependencies).
+/// Establishes per-request AsyncLocal TraceContext (W3C traceparent / TraceId / human-readable CorrelationId),
+/// emits X-Trace-Id &amp; X-Correlation-Id response headers, captures masked request payloads (up to 32KB),
+/// classifies WebSocket 101 &amp; Performance (&gt;= 2s) accurately, updates TrackerClientMetrics, and publishes fire-and-forget.
 /// </summary>
 public sealed class TrackerGatewayLoggingMiddleware
 {
@@ -18,17 +19,22 @@ public sealed class TrackerGatewayLoggingMiddleware
     private readonly ITrackerLogPublisher _publisher;
     private readonly ILogger<TrackerGatewayLoggingMiddleware> _logger;
     private readonly TrackerPipelineOptions _options;
+    private readonly TrackerClientMetrics? _metrics;
 
+    // DI Safety Guard: Convention middleware is instantiated ONCE as a Singleton by ASP.NET Core.
+    // Constructor parameters MUST be strictly Singleton (never Scoped or Transient).
     public TrackerGatewayLoggingMiddleware(
         RequestDelegate next,
         ITrackerLogPublisher publisher,
         ILogger<TrackerGatewayLoggingMiddleware> logger,
-        TrackerPipelineOptions? options = null)
+        TrackerPipelineOptions? options = null,
+        TrackerClientMetrics? metrics = null)
     {
         _next = next;
         _publisher = publisher;
         _logger = logger;
         _options = options ?? TrackerPipelineOptions.FromConfiguration();
+        _metrics = metrics;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -39,11 +45,42 @@ public sealed class TrackerGatewayLoggingMiddleware
             return;
         }
 
+        // Skip self-scraping noise on /metrics
+        if (context.Request.Path.StartsWithSegments("/metrics", StringComparison.OrdinalIgnoreCase))
+        {
+            await _next(context);
+            return;
+        }
+
         long startTimestamp = Stopwatch.GetTimestamp();
         long eventDateUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        string traceId = ResolveTraceId(context);
-        string correlationId = ResolveCorrelationId(context, traceId);
+
+        string? incomingTraceparent = context.Request.Headers[TrackerPipelineConstants.TraceparentHeader].FirstOrDefault();
+        string? explicitTraceId = context.Request.Headers[TrackerPipelineConstants.TraceIdHeader].FirstOrDefault();
+        string? explicitCorrelationId = context.Request.Headers[TrackerPipelineConstants.CorrelationIdHeader].FirstOrDefault()
+                                        ?? context.Request.Headers[TrackerPipelineConstants.RequestIdHeader].FirstOrDefault();
+        string clientIp = ResolveClientIp(context);
         string processUid = ResolveProcessUid(context);
+
+        using var traceScope = TraceContext.BeginScope(
+            traceparent: incomingTraceparent,
+            explicitTraceId: explicitTraceId,
+            explicitCorrelationId: explicitCorrelationId,
+            accountId: ResolveAccountId(context),
+            clientIp: clientIp,
+            processUid: processUid,
+            correlationPrefix: _options.CorrelationPrefix);
+
+        string traceId = TraceContext.CurrentTraceId;
+        string correlationId = TraceContext.CurrentCorrelationId;
+
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers[TrackerPipelineConstants.TraceIdHeader] = traceId;
+            context.Response.Headers[TrackerPipelineConstants.CorrelationIdHeader] = correlationId;
+            return Task.CompletedTask;
+        });
+
         string inputPayload = _options.CapturePayload
             ? await CaptureMaskedInputPayloadAsync(context).ConfigureAwait(false)
             : string.Empty;
@@ -60,6 +97,10 @@ public sealed class TrackerGatewayLoggingMiddleware
         }
         finally
         {
+            string finalAccountId = ResolveAccountId(context);
+            if (!string.IsNullOrWhiteSpace(finalAccountId))
+                TraceContext.SetAccountId(finalAccountId);
+
             PublishTelemetrySafe(
                 context,
                 startTimestamp,
@@ -67,6 +108,8 @@ public sealed class TrackerGatewayLoggingMiddleware
                 traceId,
                 correlationId,
                 processUid,
+                clientIp,
+                finalAccountId,
                 inputPayload,
                 caughtException);
         }
@@ -79,6 +122,8 @@ public sealed class TrackerGatewayLoggingMiddleware
         string traceId,
         string correlationId,
         string processUid,
+        string clientIp,
+        string accountId,
         string inputPayload,
         Exception? caughtException)
     {
@@ -86,6 +131,8 @@ public sealed class TrackerGatewayLoggingMiddleware
         {
             double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
             int statusCode = context.Response.StatusCode;
+            bool hasSystemError = TraceContext.HasSystemError;
+
             if (caughtException != null && statusCode < TrackerPipelineConstants.HttpServerErrorMinStatusCode)
             {
                 statusCode = StatusCodes.Status500InternalServerError;
@@ -95,22 +142,26 @@ public sealed class TrackerGatewayLoggingMiddleware
                 statusCode,
                 durationMs,
                 caughtException,
+                hasSystemError,
                 _options.SlowRequestWarningThresholdMs);
+
+            _metrics?.TrackRequest(isGrpc: false, severity, durationMs);
 
             string method = context.Request.Method;
             string path = context.Request.Path.Value ?? "/";
-            string clientIp = ResolveClientIp(context);
-            string accountId = ResolveAccountId(context);
-            string errorCode = ResolveErrorCode(statusCode, caughtException);
+            string errorCode = ResolveErrorCode(statusCode, caughtException, hasSystemError);
             string errorMessage = caughtException != null
-                ? SensitiveDataMasker.Truncate(caughtException.ToString(), TrackerPipelineConstants.MaxErrorMessageLength)
-                : string.Empty;
+                ? SensitiveDataMasker.MaskPayload(caughtException.ToString(), null, TrackerPipelineConstants.MaxErrorMessageLength)
+                : (hasSystemError
+                    ? SensitiveDataMasker.MaskPayload(TraceContext.LastSystemErrorMessage, null, TrackerPipelineConstants.MaxErrorMessageLength)
+                    : string.Empty);
 
             var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["http.method"] = method,
                 ["http.path"] = path,
-                ["http.scheme"] = context.Request.Scheme
+                ["http.scheme"] = context.Request.Scheme,
+                ["trace.span_id"] = TraceContext.CurrentSpanId
             };
 
             string? userAgent = context.Request.Headers.UserAgent.FirstOrDefault();
@@ -122,7 +173,7 @@ public sealed class TrackerGatewayLoggingMiddleware
             }
 
             string outputSummary = SensitiveDataMasker.Truncate(
-                $"Status={statusCode}; ContentType={context.Response.ContentType ?? string.Empty}; ContentLength={context.Response.ContentLength?.ToString() ?? string.Empty}",
+                $"HTTP {statusCode}; ContentType={context.Response.ContentType ?? string.Empty}; ContentLength={context.Response.ContentLength?.ToString() ?? string.Empty}",
                 TrackerPipelineConstants.MaxOutputSummaryLength);
 
             var record = new TrackerTelemetryRecord
@@ -170,9 +221,10 @@ public sealed class TrackerGatewayLoggingMiddleware
         int statusCode,
         double durationMs,
         Exception? caughtException,
+        bool hasSystemError,
         double slowThresholdMs)
     {
-        if (caughtException != null || statusCode >= TrackerPipelineConstants.HttpServerErrorMinStatusCode)
+        if (caughtException != null || hasSystemError || statusCode >= TrackerPipelineConstants.HttpServerErrorMinStatusCode)
         {
             return (
                 ETrackerPipelineSeverity.Error,
@@ -180,6 +232,17 @@ public sealed class TrackerGatewayLoggingMiddleware
                 false,
                 false,
                 [ETrackerPipelineLogType.ErrorLog, ETrackerPipelineLogType.TraceLog]);
+        }
+
+        // WebSocket 101 Switching Protocols is long-lived by design and must never trigger slow warnings.
+        if (statusCode == TrackerPipelineConstants.HttpSwitchingProtocolsStatusCode)
+        {
+            return (
+                ETrackerPipelineSeverity.Normal,
+                ETrackerPipelineLogLevel.Information,
+                true,
+                false,
+                [ETrackerPipelineLogType.TraceLog]);
         }
 
         if (statusCode >= TrackerPipelineConstants.HttpClientErrorMinStatusCode || durationMs >= slowThresholdMs)
@@ -212,7 +275,7 @@ public sealed class TrackerGatewayLoggingMiddleware
             string maskedBody = string.Empty;
             if (IsCapturableRequestBody(context.Request))
             {
-                context.Request.EnableBuffering();
+                context.Request.EnableBuffering(bufferThreshold: TrackerPipelineConstants.MaxCaptureBodyBytes);
                 using var reader = new StreamReader(
                     context.Request.Body,
                     Encoding.UTF8,
@@ -235,14 +298,9 @@ public sealed class TrackerGatewayLoggingMiddleware
             }
 
             if (string.IsNullOrEmpty(maskedQuery))
-            {
                 return maskedBody;
-            }
-
             if (string.IsNullOrEmpty(maskedBody))
-            {
                 return maskedQuery;
-            }
 
             return SensitiveDataMasker.Truncate(
                 $"query={maskedQuery}; body={maskedBody}",
@@ -263,7 +321,7 @@ public sealed class TrackerGatewayLoggingMiddleware
             return false;
         }
 
-        if (request.ContentLength is 0)
+        if (request.ContentLength is 0 || request.ContentLength > TrackerPipelineConstants.MaxCaptureBodyBytes)
         {
             return false;
         }
@@ -280,70 +338,30 @@ public sealed class TrackerGatewayLoggingMiddleware
                contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string ResolveTraceId(HttpContext context)
-    {
-        var activity = Activity.Current;
-        if (activity != null && activity.TraceId != default)
-        {
-            return activity.TraceId.ToString();
-        }
-
-        if (context.Request.Headers.TryGetValue(TrackerPipelineConstants.TraceIdHeader, out var headerValues))
-        {
-            string? traceHeader = headerValues.FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(traceHeader))
-            {
-                return traceHeader.Trim();
-            }
-        }
-
-        return !string.IsNullOrWhiteSpace(context.TraceIdentifier)
-            ? context.TraceIdentifier
-            : IndexerMode.CreateHexGuidString();
-    }
-
-    private static string ResolveCorrelationId(HttpContext context, string fallbackTraceId)
-    {
-        if (context.Request.Headers.TryGetValue(TrackerPipelineConstants.CorrelationIdHeader, out var corrValues))
-        {
-            string? corr = corrValues.FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(corr))
-            {
-                return corr.Trim();
-            }
-        }
-
-        if (context.Request.Headers.TryGetValue(TrackerPipelineConstants.RequestIdHeader, out var reqValues))
-        {
-            string? reqId = reqValues.FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(reqId))
-            {
-                return reqId.Trim();
-            }
-        }
-
-        return fallbackTraceId;
-    }
-
     private static string ResolveProcessUid(HttpContext context)
     {
         if (context.Request.Headers.TryGetValue(TrackerPipelineConstants.ProcessUidHeader, out var uidValues))
         {
             string? uid = uidValues.FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(uid))
-            {
                 return uid.Trim();
-            }
         }
 
-        return Activity.Current?.SpanId.ToString() ?? string.Empty;
+        return string.Empty;
     }
 
     private static string ResolveClientIp(HttpContext context)
     {
         string? ip = null;
 
-        if (context.Request.Headers.TryGetValue(TrackerPipelineConstants.ForwardedForHeader, out var xffValues))
+        if (context.Items.TryGetValue(DefaultHeaderConstant.RawRemoteIpContextItemKey, out var rawIpObj) &&
+            rawIpObj != null)
+        {
+            ip = rawIpObj.ToString();
+        }
+
+        if (string.IsNullOrWhiteSpace(ip) &&
+            context.Request.Headers.TryGetValue(TrackerPipelineConstants.ForwardedForHeader, out var xffValues))
         {
             string? rawXff = xffValues.FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(rawXff))
@@ -351,13 +369,6 @@ public sealed class TrackerGatewayLoggingMiddleware
                 int commaIdx = rawXff.IndexOf(',');
                 ip = (commaIdx >= 0 ? rawXff[..commaIdx] : rawXff).Trim();
             }
-        }
-
-        if (string.IsNullOrWhiteSpace(ip) &&
-            context.Items.TryGetValue(DefaultHeaderConstant.RawRemoteIpContextItemKey, out var rawIpObj) &&
-            rawIpObj != null)
-        {
-            ip = rawIpObj.ToString();
         }
 
         if (string.IsNullOrWhiteSpace(ip))
@@ -387,12 +398,12 @@ public sealed class TrackerGatewayLoggingMiddleware
                ?? string.Empty;
     }
 
-    private static string ResolveErrorCode(int statusCode, Exception? caughtException)
+    private static string ResolveErrorCode(int statusCode, Exception? caughtException, bool hasSystemError)
     {
         if (caughtException != null)
-        {
             return caughtException.GetType().Name;
-        }
+        if (hasSystemError && !string.IsNullOrWhiteSpace(TraceContext.LastSystemErrorCode))
+            return TraceContext.LastSystemErrorCode;
 
         return statusCode >= TrackerPipelineConstants.HttpClientErrorMinStatusCode
             ? $"HTTP_{statusCode}"

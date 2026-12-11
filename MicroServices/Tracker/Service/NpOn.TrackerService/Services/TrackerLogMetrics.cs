@@ -37,6 +37,10 @@ public static class TrackerLogMetrics
 
     private static long _pushLogsRequests;
     private static long _pushLogsEmpty;
+    private static int _clickHouseEnabled = 1;
+
+    public static void SetClickHouseEnabled(bool enabled) =>
+        Volatile.Write(ref _clickHouseEnabled, enabled ? 1 : 0);
 
     private static int ToBucketIndex(ETrackerSeverityBucket bucket) => bucket switch
     {
@@ -99,6 +103,10 @@ public static class TrackerLogMetrics
     public static string Collect(ITrackerLogIngestionQueue? queue = null)
     {
         var builder = new StringBuilder(2048);
+
+        builder.AppendLine("# HELP npon_tracker_clickhouse_enabled Whether ClickHouse sink is enabled and healthy (1 = enabled, 0 = disabled).");
+        builder.AppendLine("# TYPE npon_tracker_clickhouse_enabled gauge");
+        builder.AppendLine($"npon_tracker_clickhouse_enabled {Volatile.Read(ref _clickHouseEnabled)}");
 
         builder.AppendLine("# HELP npon_tracker_push_logs_requests_total Total push log requests received by TrackerLogService.");
         builder.AppendLine("# TYPE npon_tracker_push_logs_requests_total counter");
@@ -174,5 +182,42 @@ public static class TrackerLogMetrics
         }
 
         return builder.ToString();
+    }
+
+    public static object CollectJson(ITrackerLogIngestionQueue? queue = null)
+    {
+        long totalIngested = 0;
+        for (int i = 0; i < IngestedByBucketAndCategory.Length; i++)
+            totalIngested += Volatile.Read(ref IngestedByBucketAndCategory[i]);
+
+        long totalPersisted = Volatile.Read(ref PersistedByBucket[0])
+                              + Volatile.Read(ref PersistedByBucket[1])
+                              + Volatile.Read(ref PersistedByBucket[2]);
+
+        long totalDropped = Volatile.Read(ref DroppedByBucket[0])
+                            + Volatile.Read(ref DroppedByBucket[1])
+                            + Volatile.Read(ref DroppedByBucket[2]);
+
+        return new
+        {
+            service = "TrackerService",
+            clickHouseEnabled = Volatile.Read(ref _clickHouseEnabled) == 1,
+            pushRequests = Volatile.Read(ref _pushLogsRequests),
+            enqueued = totalIngested,
+            written = totalPersisted,
+            dropped = totalDropped,
+            queueDepth = new
+            {
+                normal = queue?.GetDepth(ETrackerSeverityBucket.Normal) ?? Volatile.Read(ref QueueDepthByBucket[0]),
+                warning = queue?.GetDepth(ETrackerSeverityBucket.Warning) ?? Volatile.Read(ref QueueDepthByBucket[1]),
+                error = queue?.GetDepth(ETrackerSeverityBucket.Error) ?? Volatile.Read(ref QueueDepthByBucket[2])
+            },
+            lastFlushDurationMs = new
+            {
+                normal = BitConverter.Int64BitsToDouble(Volatile.Read(ref FlushDurationBitsByBucket[0])),
+                warning = BitConverter.Int64BitsToDouble(Volatile.Read(ref FlushDurationBitsByBucket[1])),
+                error = BitConverter.Int64BitsToDouble(Volatile.Read(ref FlushDurationBitsByBucket[2]))
+            }
+        };
     }
 }

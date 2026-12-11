@@ -11,7 +11,7 @@ AppName: TrackerService
 
 # Inter-service authentication
 InterServiceAuthMode: "Jwt" # "Jwt" | "Mtls" | "ServiceMesh"
-InterServiceAllowedIdentities: "SSO,AccountService,TrackerService" # Explicit enum/SPIFFE whitelist
+InterServiceAllowedIdentities: "SSO,AccountService,GeneralService,TrackerService" # Explicit enum/SPIFFE whitelist
 GrpcMaxMessageSizeBytes: 31457280
 GrpcTimeoutSeconds: 60
 InterServiceServiceMeshTrustDomain: "cluster.local"
@@ -36,7 +36,7 @@ CookieAuthenName: NpOn
 JwtTokensKey: "h987HG&H&G$T*h*8Yo8Y!&iy8ttg*I$%U_YhKJ$#uG8Q7T_G^87!G@H9QN87*tyh&H$uM!iy$G7_68Rf&$*hY97^8Hu_iYG8!67GFtfG87TG*&^tKioGTK"
 
 
-IsStartAsync: false
+IsStartAsync: true
 IsUseGrpcStandardMode: true
 IsUseEnableUnencryptedMode: true
 HostPort: 40003

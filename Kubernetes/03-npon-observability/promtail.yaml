@@ -1,0 +1,127 @@
+# ==============================================================================
+# PROMTAIL — Namespace: npon-observability
+# Collects stdout/stderr CRI logs from all npon-* namespaces (npon-apps, npon-data,
+# npon-messaging, npon-observability) with regex namespace/pod/container labels.
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: promtail-config
+  namespace: npon-observability
+  labels:
+    app: promtail
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  promtail.yml: |
+    server:
+      http_listen_port: 9080
+      grpc_listen_port: 0
+    positions:
+      filename: /tmp/positions.yaml
+    clients:
+      - url: http://loki.npon-observability.svc.cluster.local:3100/loki/api/v1/push
+    scrape_configs:
+      - job_name: npon-pods
+        static_configs:
+          - targets: [localhost]
+            labels:
+              job: npon-pods
+              __path__: /var/log/pods/npon-*_*/*/*.log
+        pipeline_stages:
+          - cri: {}
+          - regex:
+              source: filename
+              expression: '^/var/log/pods/(?P<namespace>npon-[^_]+)_(?P<pod>[^_]+)_[^/]+/(?P<container>[^/]+)/.*$'
+          - labels:
+              namespace:
+              pod:
+              container:
+      - job_name: syslog
+        syslog:
+          listen_address: 0.0.0.0:1514
+          labels:
+            job: syslog
+            namespace: npon-observability
+        relabel_configs:
+          - source_labels: ['__syslog_connection_ip_address']
+            target_label: 'instance'
+          - source_labels: ['__syslog_message_app_name']
+            target_label: 'app'
+          - source_labels: ['__syslog_message_severity']
+            target_label: 'severity'
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: promtail
+  namespace: npon-observability
+  labels:
+    app: promtail
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  selector:
+    matchLabels:
+      app: promtail
+  template:
+    metadata:
+      labels:
+        app: promtail
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: observability
+    spec:
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: promtail
+          image: grafana/promtail:2.9.5
+          imagePullPolicy: IfNotPresent
+          args: ["--config.file=/etc/promtail/config.yml"]
+          ports:
+            - containerPort: 9080
+              name: http
+            - containerPort: 1514
+              name: syslog
+          volumeMounts:
+            - name: config
+              mountPath: /etc/promtail/config.yml
+              subPath: promtail.yml
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "256Mi"
+      volumes:
+        - name: config
+          configMap:
+            name: promtail-config
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: promtail
+  namespace: npon-observability
+  labels:
+    app: promtail
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  type: ClusterIP
+  selector:
+    app: promtail
+  ports:
+    - name: http
+      port: 9080
+      targetPort: 9080
+    - name: syslog
+      port: 1514
+      targetPort: 1514

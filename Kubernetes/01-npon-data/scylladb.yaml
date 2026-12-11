@@ -1,0 +1,222 @@
+# ==============================================================================
+# SCYLLADB — Namespace: npon-data (Single-Node Dev Profile)
+# Service DNS: scylla.npon-data.svc.cluster.local:9042 (CQL) / :9180 (Prometheus)
+# Requires WSL2/Linux host fs.aio-max-nr >= 1048576 for smooth AIO scheduling.
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scylla-config
+  namespace: npon-data
+  labels:
+    app: scylla
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+data:
+  cassandra-rackdc.properties: |
+    dc=DataCenter1
+    rack=Rack1
+  scylla.yaml: |
+    cluster_name: 'NpOn Scylla Cluster'
+    num_tokens: 256
+    commitlog_sync: periodic
+    commitlog_sync_period_in_ms: 10000
+    commitlog_segment_size_in_mb: 32
+    schema_commitlog_segment_size_in_mb: 128
+    seed_provider:
+      - class_name: org.apache.cassandra.locator.SimpleSeedProvider
+        parameters:
+          - seeds: "scylla-0.scylla-headless.npon-data.svc.cluster.local"
+    native_transport_port: 9042
+    native_shard_aware_transport_port: 19042
+    read_request_timeout_in_ms: 5000
+    write_request_timeout_in_ms: 2000
+    cas_contention_timeout_in_ms: 1000
+    endpoint_snitch: GossipingPropertyFileSnitch
+    rpc_address: 0.0.0.0
+    rpc_port: 9160
+    api_port: 10000
+    api_address: 0.0.0.0
+    batch_size_warn_threshold_in_kb: 128
+    batch_size_fail_threshold_in_kb: 1024
+    partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+    commitlog_total_space_in_mb: -1
+    murmur3_partitioner_ignore_msb_bits: 12
+    force_schema_commit_log: true
+    task_ttl_in_seconds: 10
+    consistent_cluster_management: true
+    strict_is_not_null_in_views: true
+    enable_keyspace_column_family_metrics: true
+    developer_mode: true
+    overprovisioned: true
+    start_native_transport: true
+    start_rpc: true
+    server_encryption_options:
+      internode_encryption: none
+    client_encryption_options:
+      enabled: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scylla-headless
+  namespace: npon-data
+  labels:
+    app: scylla
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: scylla
+  ports:
+    - name: gossip
+      port: 7000
+      targetPort: 7000
+    - name: gossip-ssl
+      port: 7001
+      targetPort: 7001
+    - name: cql
+      port: 9042
+      targetPort: 9042
+    - name: cql-shard
+      port: 19042
+      targetPort: 19042
+    - name: metrics
+      port: 9180
+      targetPort: 9180
+    - name: rest-api
+      port: 10000
+      targetPort: 10000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scylla
+  namespace: npon-data
+  labels:
+    app: scylla
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9180"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: scylla
+  ports:
+    - name: cql
+      port: 9042
+      targetPort: 9042
+    - name: cql-shard
+      port: 19042
+      targetPort: 19042
+    - name: metrics
+      port: 9180
+      targetPort: 9180
+    - name: rest-api
+      port: 10000
+      targetPort: 10000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: scylla
+  namespace: npon-data
+  labels:
+    app: scylla
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  serviceName: scylla-headless
+  podManagementPolicy: OrderedReady
+  replicas: 1
+  selector:
+    matchLabels:
+      app: scylla
+  template:
+    metadata:
+      labels:
+        app: scylla
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: data
+    spec:
+      containers:
+        - name: scylla
+          image: scylladb/scylla:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              exec /docker-entrypoint.py \
+                --smp 1 \
+                --memory 750M \
+                --overprovisioned 1 \
+                --developer-mode 1 \
+                --seeds=scylla-0.scylla-headless.npon-data.svc.cluster.local \
+                --listen-address=${POD_IP} \
+                --broadcast-address=${POD_IP} \
+                --broadcast-rpc-address=${POD_IP} \
+                --rpc-address=0.0.0.0 \
+                --api-address=0.0.0.0
+          ports:
+            - containerPort: 7000
+              name: gossip
+            - containerPort: 7001
+              name: gossip-ssl
+            - containerPort: 9042
+              name: cql
+            - containerPort: 19042
+              name: cql-shard
+            - containerPort: 9180
+              name: metrics
+            - containerPort: 10000
+              name: rest-api
+          volumeMounts:
+            - name: scylla-data
+              mountPath: /var/lib/scylla
+            - name: scylla-config
+              mountPath: /etc/scylla/scylla.yaml
+              subPath: scylla.yaml
+            - name: scylla-config
+              mountPath: /etc/scylla/cassandra-rackdc.properties
+              subPath: cassandra-rackdc.properties
+          readinessProbe:
+            tcpSocket:
+              port: 9042
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            tcpSocket:
+              port: 9042
+            initialDelaySeconds: 90
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2000m"
+              memory: "3Gi"
+      volumes:
+        - name: scylla-config
+          configMap:
+            name: scylla-config
+  volumeClaimTemplates:
+    - metadata:
+        name: scylla-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi

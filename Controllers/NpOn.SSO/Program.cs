@@ -124,6 +124,7 @@ public sealed class Program : HttpCommonProgram
 
         app.UseTokenValidation();
         app.UsePermissionValidation();
+        app.MapTrackerClientMetrics();
 
         return Task.CompletedTask;
     }

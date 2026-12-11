@@ -72,6 +72,23 @@ public sealed class SagaOutboxRelayOptions
                 await connection.AddDefaultQueue(targetExchange, component.QueueName).ConfigureAwait(false);
             }
 
+            var eventHeaders = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["x-outbox-id"] = record.OutboxId.ToString(),
+                ["x-entity-type"] = record.EntityType,
+                ["x-key-hash"] = record.KeyHash.ToString(),
+                ["x-entity-key"] = record.EntityKey,
+                ["x-pre-version"] = record.PreVersion.ToString(),
+                ["x-post-version"] = record.PostVersion.ToString(),
+                ["x-sequence-number"] = record.SequenceNumber.ToString()
+            };
+            var typedActivity = System.Diagnostics.Activity.Current;
+            string? typedTraceId = typedActivity != null && typedActivity.TraceId != default
+                ? typedActivity.TraceId.ToString()
+                : null;
+            if (!string.IsNullOrWhiteSpace(typedTraceId))
+                eventHeaders["x-trace-id"] = typedTraceId;
+
             var mqEvent = new RabbitMqEvent<TEvent>
             {
                 MessageId = record.SagaId,
@@ -80,17 +97,21 @@ public sealed class SagaOutboxRelayOptions
                     ? record.CreatedAt
                     : record.CreatedAt.ToUniversalTime(),
                 MessageContent = content,
-                Headers = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["x-outbox-id"] = record.OutboxId.ToString(),
-                    ["x-entity-type"] = record.EntityType,
-                    ["x-key-hash"] = record.KeyHash.ToString(),
-                    ["x-entity-key"] = record.EntityKey,
-                    ["x-pre-version"] = record.PreVersion.ToString(),
-                    ["x-post-version"] = record.PostVersion.ToString(),
-                    ["x-sequence-number"] = record.SequenceNumber.ToString()
-                }
+                Headers = eventHeaders
             };
+
+            var typedPropsHeaders = new Dictionary<string, object?>
+            {
+                ["x-outbox-id"] = record.OutboxId,
+                ["x-entity-type"] = record.EntityType,
+                ["x-key-hash"] = record.KeyHash,
+                ["x-entity-key"] = record.EntityKey,
+                ["x-pre-version"] = record.PreVersion,
+                ["x-post-version"] = record.PostVersion,
+                ["x-sequence-number"] = record.SequenceNumber
+            };
+            if (!string.IsNullOrWhiteSpace(typedTraceId))
+                typedPropsHeaders["x-trace-id"] = typedTraceId;
 
             byte[] body = ProtoBufMode.ProtoBufSerialize(mqEvent);
             var props = new BasicProperties
@@ -100,16 +121,7 @@ public sealed class SagaOutboxRelayOptions
                 MessageId = record.SagaId.ToString("D"),
                 Type = record.EventType,
                 Timestamp = new AmqpTimestamp(new DateTimeOffset(mqEvent.Timestamp).ToUnixTimeSeconds()),
-                Headers = new Dictionary<string, object?>
-                {
-                    ["x-outbox-id"] = record.OutboxId,
-                    ["x-entity-type"] = record.EntityType,
-                    ["x-key-hash"] = record.KeyHash,
-                    ["x-entity-key"] = record.EntityKey,
-                    ["x-pre-version"] = record.PreVersion,
-                    ["x-post-version"] = record.PostVersion,
-                    ["x-sequence-number"] = record.SequenceNumber
-                }
+                Headers = typedPropsHeaders
             };
 
             string routingKey = $"{targetExchange}.{component.QueueName}";
@@ -153,6 +165,7 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
     private readonly Func<SagaOutboxRecord, CancellationToken, Task<bool>>? _dlqPublishOverride;
     private readonly SagaOutboxRelayOptions _options;
     private readonly ILogger<SagaOutboxRelayWorker>? _logger;
+    private readonly ISagaTelemetryObserver? _telemetryObserver;
     private readonly ConcurrentDictionary<string, string> _returnedMessages = new(StringComparer.Ordinal);
 
     private volatile bool _topologyDeclared;
@@ -165,7 +178,8 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
         SagaOutboxRelayOptions? options = null,
         ILogger<SagaOutboxRelayWorker>? logger = null,
         Func<SagaOutboxRecord, CancellationToken, Task>? publishOverride = null,
-        Func<SagaOutboxRecord, CancellationToken, Task<bool>>? dlqPublishOverride = null)
+        Func<SagaOutboxRecord, CancellationToken, Task<bool>>? dlqPublishOverride = null,
+        ISagaTelemetryObserver? telemetryObserver = null)
     {
         _postgresFactory = postgresFactory;
         _rabbitMqConnection = rabbitMqConnection;
@@ -173,6 +187,7 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
         _logger = logger;
         _publishOverride = publishOverride;
         _dlqPublishOverride = dlqPublishOverride;
+        _telemetryObserver = telemetryObserver;
 
         if (_rabbitMqConnection != null)
         {
@@ -346,6 +361,9 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
                     continue;
                 }
 
+                long itemStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                string? traceId = ResolveTraceId();
+                string correlationId = ResolveCorrelationId(record.SagaId);
                 try
                 {
                     if (_publishOverride != null)
@@ -359,6 +377,20 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
 
                     await MarkPublishedAsync(record.OutboxId).ConfigureAwait(false);
                     publishedCount++;
+
+                    _telemetryObserver?.Observe(new SagaTelemetryEvent(
+                        Stage: ESagaTelemetryStage.OutboxPublished,
+                        EntityType: record.EntityType,
+                        CompositeKey: record.EntityKey,
+                        OperationName: record.EventType,
+                        SagaId: record.SagaId,
+                        TraceId: traceId,
+                        CorrelationId: correlationId,
+                        IsSuccess: true,
+                        IsWarning: false,
+                        DurationMs: System.Diagnostics.Stopwatch.GetElapsedTime(itemStart).TotalMilliseconds,
+                        Summary: $"OutboxId={record.OutboxId}; PostVer={record.PostVersion}",
+                        AffectedRows: 1));
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -387,6 +419,22 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
                                 ? $"RabbitMQ Basic.Return ({ex.GetType().Name}): {ex.Message}"
                                 : ex.Message);
                         await MarkTransientFailureAsync(record.OutboxId, nextRetry, errMsg).ConfigureAwait(false);
+
+                        _telemetryObserver?.Observe(new SagaTelemetryEvent(
+                            Stage: ESagaTelemetryStage.OutboxTransientFailure,
+                            EntityType: record.EntityType,
+                            CompositeKey: record.EntityKey,
+                            OperationName: record.EventType,
+                            SagaId: record.SagaId,
+                            TraceId: traceId,
+                            CorrelationId: correlationId,
+                            IsSuccess: false,
+                            IsWarning: true,
+                            DurationMs: System.Diagnostics.Stopwatch.GetElapsedTime(itemStart).TotalMilliseconds,
+                            ErrorCode: EErrorCode.OutboxRelayTransientFailure.ToString(),
+                            ErrorMessage: errMsg,
+                            Summary: $"OutboxId={record.OutboxId}; Retry={nextRetry}/{_options.MaxRetryCount}",
+                            AffectedRows: 0));
                     }
                     else
                     {
@@ -399,6 +447,24 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
                         {
                             await MarkPendingDlqAsync(record.OutboxId, nextRetry, ex.Message).ConfigureAwait(false);
                         }
+
+                        _telemetryObserver?.Observe(new SagaTelemetryEvent(
+                            Stage: ESagaTelemetryStage.OutboxDeadLetter,
+                            EntityType: record.EntityType,
+                            CompositeKey: record.EntityKey,
+                            OperationName: record.EventType,
+                            SagaId: record.SagaId,
+                            TraceId: traceId,
+                            CorrelationId: correlationId,
+                            IsSuccess: false,
+                            IsWarning: false,
+                            DurationMs: System.Diagnostics.Stopwatch.GetElapsedTime(itemStart).TotalMilliseconds,
+                            ErrorCode: (dlqAcked
+                                ? EErrorCode.OutboxRelayMaxRetriesExceeded
+                                : EErrorCode.BrokerUnavailable).ToString(),
+                            ErrorMessage: ex.Message,
+                            Summary: $"OutboxId={record.OutboxId}; Retry={nextRetry}/{_options.MaxRetryCount}; DlqAcked={dlqAcked}",
+                            AffectedRows: 0));
                     }
                 }
             }
@@ -551,6 +617,24 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
             ? record.CreatedAt
             : record.CreatedAt.ToUniversalTime();
 
+        var headers = new Dictionary<string, object?>
+        {
+            ["x-outbox-id"] = record.OutboxId,
+            ["x-entity-type"] = record.EntityType ?? "unknown",
+            ["x-key-hash"] = record.KeyHash,
+            ["x-entity-key"] = record.EntityKey,
+            ["x-pre-version"] = record.PreVersion,
+            ["x-post-version"] = record.PostVersion,
+            ["x-sequence-number"] = record.SequenceNumber,
+            ["x-dead-letter-exchange"] = _options.DeadLetterExchangeName
+        };
+        string? traceId = ResolveTraceId();
+        if (!string.IsNullOrWhiteSpace(traceId))
+            headers["x-trace-id"] = traceId;
+        string? correlationId = _telemetryObserver?.CurrentCorrelationId;
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            headers["x-correlation-id"] = correlationId;
+
         var properties = new BasicProperties
         {
             Persistent = true,
@@ -558,17 +642,7 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
             MessageId = record.SagaId.ToString("D"),
             Type = record.EventType,
             Timestamp = new AmqpTimestamp(new DateTimeOffset(utcCreated).ToUnixTimeSeconds()),
-            Headers = new Dictionary<string, object?>
-            {
-                ["x-outbox-id"] = record.OutboxId,
-                ["x-entity-type"] = record.EntityType ?? "unknown",
-                ["x-key-hash"] = record.KeyHash,
-                ["x-entity-key"] = record.EntityKey,
-                ["x-pre-version"] = record.PreVersion,
-                ["x-post-version"] = record.PostVersion,
-                ["x-sequence-number"] = record.SequenceNumber,
-                ["x-dead-letter-exchange"] = _options.DeadLetterExchangeName
-            }
+            Headers = headers
         };
 
         await channel.BasicPublishAsync(
@@ -602,22 +676,30 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
             _returnedMessages.TryRemove($"outbox:{record.OutboxId}", out _);
 
             byte[] body = Encoding.UTF8.GetBytes(string.IsNullOrWhiteSpace(record.PayloadJson) ? "{}" : record.PayloadJson);
+            var dlqHeaders = new Dictionary<string, object?>
+            {
+                ["x-outbox-id"] = record.OutboxId,
+                ["x-entity-type"] = record.EntityType ?? "unknown",
+                ["x-key-hash"] = record.KeyHash,
+                ["x-entity-key"] = record.EntityKey,
+                ["x-pre-version"] = record.PreVersion,
+                ["x-post-version"] = record.PostVersion,
+                ["x-retry-count"] = record.RetryCount
+            };
+            string? traceId = ResolveTraceId();
+            if (!string.IsNullOrWhiteSpace(traceId))
+                dlqHeaders["x-trace-id"] = traceId;
+            string? correlationId = _telemetryObserver?.CurrentCorrelationId;
+            if (!string.IsNullOrWhiteSpace(correlationId))
+                dlqHeaders["x-correlation-id"] = correlationId;
+
             var properties = new BasicProperties
             {
                 Persistent = true,
                 ContentType = "application/json",
                 MessageId = dlqMsgId,
                 Type = record.EventType,
-                Headers = new Dictionary<string, object?>
-                {
-                    ["x-outbox-id"] = record.OutboxId,
-                    ["x-entity-type"] = record.EntityType ?? "unknown",
-                    ["x-key-hash"] = record.KeyHash,
-                    ["x-entity-key"] = record.EntityKey,
-                    ["x-pre-version"] = record.PreVersion,
-                    ["x-post-version"] = record.PostVersion,
-                    ["x-retry-count"] = record.RetryCount
-                }
+                Headers = dlqHeaders
             };
 
             await channel.BasicPublishAsync(
@@ -989,6 +1071,22 @@ public sealed class SagaOutboxRelayWorker : BackgroundService
                 "SagaOutboxRelayWorker ({ErrorCode}): RabbitMQ channel unavailable; pending outbox rows remain buffered in PostgreSQL.",
                 (int)EErrorCode.BrokerUnavailable);
         }
+    }
+
+    private string? ResolveTraceId()
+    {
+        string? traceId = _telemetryObserver?.CurrentTraceId;
+        if (!string.IsNullOrWhiteSpace(traceId))
+            return traceId;
+
+        var activity = System.Diagnostics.Activity.Current;
+        return activity != null && activity.TraceId != default ? activity.TraceId.ToString() : null;
+    }
+
+    private string ResolveCorrelationId(Guid sagaId)
+    {
+        string? correlationId = _telemetryObserver?.CurrentCorrelationId;
+        return !string.IsNullOrWhiteSpace(correlationId) ? correlationId : sagaId.ToString("D");
     }
 
     private static string TruncateError(string? errorMessage) =>

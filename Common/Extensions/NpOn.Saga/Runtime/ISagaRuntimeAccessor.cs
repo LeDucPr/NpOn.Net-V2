@@ -15,6 +15,7 @@ public interface ISagaRuntimeContext
     ILoggerFactory? LoggerFactory { get; }
     IReadOnlyList<ISagaFieldPlugin> FieldPlugins { get; }
     NpOnSagaCoreOptions CoreOptions { get; }
+    ISagaTelemetryObserver? TelemetryObserver { get; }
 }
 
 public sealed class SagaRuntimeContext : ISagaRuntimeContext
@@ -24,13 +25,15 @@ public sealed class SagaRuntimeContext : ISagaRuntimeContext
     public ILoggerFactory? LoggerFactory { get; }
     public IReadOnlyList<ISagaFieldPlugin> FieldPlugins { get; }
     public NpOnSagaCoreOptions CoreOptions { get; }
+    public ISagaTelemetryObserver? TelemetryObserver { get; }
 
     public SagaRuntimeContext(
         SagaOptimisticConcurrencyExecutor? executor = null,
         SagaAuditChannel? auditChannel = null,
         ILoggerFactory? loggerFactory = null,
         IEnumerable<ISagaFieldPlugin>? fieldPlugins = null,
-        NpOnSagaCoreOptions? coreOptions = null)
+        NpOnSagaCoreOptions? coreOptions = null,
+        ISagaTelemetryObserver? telemetryObserver = null)
     {
         CoreOptions = coreOptions ?? new NpOnSagaCoreOptions();
         LoggerFactory = loggerFactory;
@@ -38,6 +41,7 @@ public sealed class SagaRuntimeContext : ISagaRuntimeContext
             loggerFactory?.CreateLogger<SagaOptimisticConcurrencyExecutor>());
         AuditChannel = auditChannel;
         FieldPlugins = fieldPlugins != null ? fieldPlugins.ToArray() : [];
+        TelemetryObserver = telemetryObserver;
     }
 }
 

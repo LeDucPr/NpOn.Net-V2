@@ -31,7 +31,6 @@ public class SystemLogRModel : BaseTrackerRModelFromGrpcTable
     [ProtoMember(22)] public string? OutputSummary { get; set; }
     [ProtoMember(23)] public string? ClientIp { get; set; }
     [ProtoMember(24)] public string? AccountId { get; set; }
-    [ProtoMember(25)] public string? ProcessUid { get; set; }
 
     protected override void FieldMapper()
     {

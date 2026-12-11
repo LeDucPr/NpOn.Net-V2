@@ -1,0 +1,217 @@
+# ==============================================================================
+# ZERO-TRUST CROSS-NAMESPACE NETWORK POLICIES — NpOn.Net-V2
+# Documented & validated for multi-namespace isolation across:
+#   npon-data, npon-messaging, npon-observability, npon-apps
+# NOTE: Apply ONLY after full cutover & smoke tests are verified.
+# ==============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-data-ingress
+  namespace: npon-data
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Allow intra-namespace traffic (e.g., Scylla gossip/cluster)
+    - from:
+        - podSelector: {}
+    # Allow npon-apps microservices to access stateful databases
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              npon.tier: apps
+      ports:
+        - protocol: TCP
+          port: 5432   # PostgreSQL
+        - protocol: TCP
+          port: 8123   # ClickHouse HTTP
+        - protocol: TCP
+          port: 9000   # ClickHouse Native
+        - protocol: TCP
+          port: 9042   # ScyllaDB CQL
+        - protocol: TCP
+          port: 19042  # ScyllaDB shard-aware CQL
+        - protocol: TCP
+          port: 3306   # MySQL
+        - protocol: TCP
+          port: 27017  # MongoDB
+    # Allow npon-observability (Grafana ClickHouse queries + Prometheus scrapes)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              npon.tier: observability
+      ports:
+        - protocol: TCP
+          port: 8123   # ClickHouse HTTP
+        - protocol: TCP
+          port: 9000   # ClickHouse Native (Grafana)
+        - protocol: TCP
+          port: 9363   # ClickHouse Prometheus exporter
+        - protocol: TCP
+          port: 9180   # ScyllaDB Prometheus exporter
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-messaging-ingress
+  namespace: npon-messaging
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: messaging
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Intra-namespace (redpanda-console / redpanda-init -> redpanda)
+    - from:
+        - podSelector: {}
+    # Allow npon-apps to connect to Dragonfly, RabbitMQ, and Redpanda Kafka
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              npon.tier: apps
+      ports:
+        - protocol: TCP
+          port: 6379   # Dragonfly
+        - protocol: TCP
+          port: 5672   # RabbitMQ AMQP
+        - protocol: TCP
+          port: 9092   # Redpanda Kafka
+        - protocol: TCP
+          port: 19092  # Redpanda Kafka external listener
+    # Allow npon-observability Prometheus scrapes
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              npon.tier: observability
+      ports:
+        - protocol: TCP
+          port: 15692  # RabbitMQ Prometheus exporter
+        - protocol: TCP
+          port: 9644   # Redpanda Admin/Metrics
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-messaging-console-ingress
+  namespace: npon-messaging
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: messaging
+spec:
+  podSelector:
+    matchLabels:
+      app: redpanda-console
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-apps-internal-ingress
+  namespace: npon-apps
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Intra-namespace S2S gRPC mesh
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 40000  # GeneralService gRPC
+        - protocol: TCP
+          port: 40003  # TrackerService gRPC
+        - protocol: TCP
+          port: 40004  # AccountService gRPC
+        - protocol: TCP
+          port: 14023  # SSO internal
+    # Allow Prometheus scrapes from npon-observability
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              npon.tier: observability
+      ports:
+        - protocol: TCP
+          port: 14023  # SSO /metrics
+        - protocol: TCP
+          port: 40013  # TrackerService /metrics
+        - protocol: TCP
+          port: 40100  # GeneralService /metrics
+        - protocol: TCP
+          port: 40104  # AccountService /metrics
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-apps-sso-public-ingress
+  namespace: npon-apps
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+spec:
+  podSelector:
+    matchLabels:
+      app: sso-controller
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 14023  # Public HTTP REST + gRPC
+        - protocol: TCP
+          port: 15023  # Public gRPC h2c
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-observability-ingress
+  namespace: npon-observability
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Intra-namespace (Grafana -> Prometheus/Loki, Promtail -> Loki, Prometheus -> Alertmanager)
+    - from:
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: npon-observability-ui-public-ingress
+  namespace: npon-observability
+  labels:
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: ["grafana", "prometheus"]
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 3000   # Grafana UI
+        - protocol: TCP
+          port: 9090   # Prometheus UI (dev/local; remove in prod)

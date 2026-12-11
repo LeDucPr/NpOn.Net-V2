@@ -7,7 +7,7 @@ using Common.Extensions.NpOn.CommonScope.Interfaces;
 
 namespace Common.Applications.NpOn.CommonApplication.Services;
 
-public class CommonService(ILogger<CommonService> logger)
+public class CommonService(ILogger logger)
 {
     // multi transactions (INpOnBaseTransactionPipeline) contains any object inherits it
     protected async Task<CommonResponse> CommonProcess(

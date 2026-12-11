@@ -79,6 +79,15 @@ Tài liệu này quy định kiến trúc thu thập log/telemetry tốc độ c
 
 ---
 
+## 6. Liên Kết Tương Quan Liên Dịch Vụ & Dự Phòng (`observability-logging-correlation`)
+
+- Các quy chuẩn phía thượng nguồn (**Gateway / Microservices / `NpOn.TrackerLogAppExtUse`**) như lan truyền W3C `traceparent` (`TraceId`/`SpanId`), chuẩn `CorrelationId`, `[LoggerMessage]` zero-allocation, `SensitiveDataMasker`, **Dual-Tier Resilience** (*Chịu lỗi hai tầng* với NDJSON WAL / DLQ khi `TrackerService` gián đoạn), và **Prometheus Exemplars** được quy định chi tiết tại [observability-logging-correlation](../observability-logging-correlation/SKILL.md).
+- Lưu ý vận hành `NpOn.TrackerService`:
+  - Tách bạch cổng Kestrel gRPC HTTP/2 (`40003`) với cổng Prometheus `/metrics` HTTP/1.1 (`40013`) bind `ListenAnyIP` (tránh `127.0.0.1` chặn scrape từ Pod Prometheus).
+  - Bảo đảm tên cột `mv_system_log_1m_stats` (`bucket_minute`, `total_count`) và ánh xạ `SystemLogRModel` (`ProcessUid`, `CreatedAt`) khớp 100% với `init_tables_clickhouse.sql` và dashboard Grafana.
+
+---
+
 ## 🇻🇳 Bảng Dịch & Mô Tả Thuật Ngữ (Tiếng Anh → Tiếng Việt → Mô Tả Tiếng Việt)
 
 | Thuật ngữ Tiếng Anh | Dịch sang Tiếng Việt | Mô tả Tiếng Việt |

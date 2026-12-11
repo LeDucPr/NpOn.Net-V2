@@ -47,29 +47,54 @@ public sealed class ClickHouseKafkaTrackerLogSink(
 
         if (clickHouseFactoryWrapper != null)
         {
-            try
+            const int maxAttempts = 2;
+            clickHouseSucceeded = false;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                var result = await clickHouseFactoryWrapper.Add(batch);
-                if (result?.Status != true)
+                try
                 {
-                    clickHouseSucceeded = false;
+                    var result = await clickHouseFactoryWrapper.Add(batch);
+                    if (result?.Status == true)
+                    {
+                        clickHouseSucceeded = true;
+                        TrackerLogMetrics.SetClickHouseEnabled(true);
+                        break;
+                    }
+
                     logger.LogError(
-                        "ClickHouse batch insert failed for severity partition {Bucket} (Count={Count}, Status={Status}, QueryTimeMs={QueryTimeMs})",
+                        "ClickHouse batch insert failed (attempt {Attempt}/{Max}) for severity partition {Bucket} (Count={Count}, Status={Status}, QueryTimeMs={QueryTimeMs})",
+                        attempt,
+                        maxAttempts,
                         bucket,
                         batch.Count,
                         result?.Status,
                         result?.QueryTimeMilliseconds);
                 }
+                catch (Exception ex)
+                {
+                    logger.LogError(
+                        ex,
+                        "ClickHouse batch insert threw exception (attempt {Attempt}/{Max}) for severity partition {Bucket} (Count={Count})",
+                        attempt,
+                        maxAttempts,
+                        bucket,
+                        batch.Count);
+                }
+
+                if (attempt < maxAttempts)
+                {
+                    await Task.Delay(150 * attempt, cancellationToken).ConfigureAwait(false);
+                }
             }
-            catch (Exception ex)
+
+            if (!clickHouseSucceeded)
             {
-                clickHouseSucceeded = false;
-                logger.LogError(
-                    ex,
-                    "ClickHouse batch insert threw exception for severity partition {Bucket} (Count={Count})",
-                    bucket,
-                    batch.Count);
+                TrackerLogMetrics.SetClickHouseEnabled(false);
             }
+        }
+        else
+        {
+            TrackerLogMetrics.SetClickHouseEnabled(false);
         }
 
         if (kafkaProducer != null)

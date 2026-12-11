@@ -22,6 +22,7 @@ public class CommonApiResponse
     [ProtoMember(5)] public string ServerTime { get; set; }
     [ProtoMember(7)] public string ServerTimeUtc { get; set; }
     [ProtoMember(8)] public int? TotalRow { get; set; }
+    [ProtoMember(9)] public string? TraceId { get; set; }
 
 
     public void SetSuccess()
@@ -106,6 +107,7 @@ public class CommonApiResponse<T>
     [ProtoMember(8)] public string? DataEncrypt { get; set; }
     [ProtoMember(9)] public string? KeyEncrypt { get; set; }
     [ProtoMember(10)] public int? TotalRow { get; set; }
+    [ProtoMember(11)] public string? TraceId { get; set; }
 
     public void SetSuccess()
     {

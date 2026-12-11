@@ -47,7 +47,7 @@ public class TrackerLogPipelineSimulationTests
             sink,
             NullLogger<TrackerLogBatchWriterService>.Instance);
 
-        var trackerService = new TrackerLogService(queue, NullLogger<CommonService>.Instance);
+        var trackerService = new TrackerLogService(queue, NullLogger<TrackerLogService>.Instance);
 
         const int errorCount = 200;
         const int warningCount = 300;

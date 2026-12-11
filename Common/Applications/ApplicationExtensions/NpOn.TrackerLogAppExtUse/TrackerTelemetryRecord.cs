@@ -12,17 +12,28 @@ public sealed class TrackerPipelineOptions
     public bool Enabled { get; set; } = true;
     public bool CapturePayload { get; set; } = true;
     public string ServiceName { get; set; } = TrackerPipelineConstants.DefaultServiceName;
+    public string CorrelationPrefix { get; set; } = TrackerPipelineConstants.DefaultCorrelationPrefix;
     public double SlowRequestWarningThresholdMs { get; set; } = TrackerPipelineConstants.DefaultSlowRequestWarningThresholdMs;
     public double SlowGrpcWarningThresholdMs { get; set; } = TrackerPipelineConstants.DefaultSlowGrpcWarningThresholdMs;
+    public bool EnableWalFallback { get; set; } = true;
+    public string WalDirectory { get; set; } = Path.Combine(Path.GetTempPath(), "npon-telemetry-wal");
+    public int MaxWalFiles { get; set; } = 200;
+    public int CircuitBreakerFailureThreshold { get; set; } = TrackerPipelineConstants.CircuitBreakerFailureThreshold;
+    public int CircuitBreakerOpenSeconds { get; set; } = TrackerPipelineConstants.CircuitBreakerOpenSeconds;
 
     /// <summary>
-    /// Builds options from EApplicationConfiguration when configured, keeping safe defaults otherwise.
+    /// Builds options from EApplicationConfiguration and standard environment variables, keeping safe defaults otherwise.
     /// </summary>
     public static TrackerPipelineOptions FromConfiguration()
     {
         var enabledRaw = EApplicationConfiguration.IsUseTrackerLogPipeline.GetAppSettingConfig();
         var captureRaw = EApplicationConfiguration.TrackerLogCapturePayload.GetAppSettingConfig();
-        var serviceName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
+        var serviceName = Environment.GetEnvironmentVariable("TrackerServiceName");
+        if (string.IsNullOrWhiteSpace(serviceName))
+            serviceName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
+
+        var walDir = Environment.GetEnvironmentVariable("TrackerWalDirectory");
+        var prefix = Environment.GetEnvironmentVariable("TrackerCorrelationPrefix");
 
         return new TrackerPipelineOptions
         {
@@ -30,7 +41,13 @@ public sealed class TrackerPipelineOptions
             CapturePayload = string.IsNullOrWhiteSpace(captureRaw) || captureRaw.AsDefaultBool(true),
             ServiceName = string.IsNullOrWhiteSpace(serviceName)
                 ? TrackerPipelineConstants.DefaultServiceName
-                : serviceName
+                : serviceName.Trim(),
+            CorrelationPrefix = string.IsNullOrWhiteSpace(prefix)
+                ? TrackerPipelineConstants.DefaultCorrelationPrefix
+                : prefix.Trim(),
+            WalDirectory = string.IsNullOrWhiteSpace(walDir)
+                ? Path.Combine(Path.GetTempPath(), "npon-telemetry-wal")
+                : walDir.Trim()
         };
     }
 }

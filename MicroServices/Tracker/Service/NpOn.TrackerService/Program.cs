@@ -36,6 +36,7 @@ public sealed class Program : HttpCommonProgram
     [
         EInterServiceIdentity.Sso,
         EInterServiceIdentity.AccountService,
+        EInterServiceIdentity.GeneralService,
         EInterServiceIdentity.TrackerService
     ];
 
@@ -150,6 +151,10 @@ public sealed class Program : HttpCommonProgram
 
         app.MapGet("/metrics", (ITrackerLogIngestionQueue queue) =>
                 Results.Text(TrackerLogMetrics.Collect(queue), "text/plain; version=0.0.4"))
+            .AllowAnonymous();
+
+        app.MapGet("/metrics/json", (ITrackerLogIngestionQueue queue) =>
+                Results.Json(TrackerLogMetrics.CollectJson(queue)))
             .AllowAnonymous();
 
         return Task.CompletedTask;

@@ -1,0 +1,150 @@
+# ==============================================================================
+# ACCOUNT SERVICE — Namespace: npon-apps
+# Internal ClusterIP: :40004 (gRPC HTTP/2), :40104 (HTTP/1.1 /metrics)
+# ==============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: account-service
+  namespace: npon-apps
+  labels:
+    app: account-service
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: account-service
+  template:
+    metadata:
+      labels:
+        app: account-service
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: apps
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "40104"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: account-service
+          image: npon-v2-aiot-backend-accountservice:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 40004
+              name: grpc
+            - containerPort: 40104
+              name: metrics
+          env:
+            - name: AppName
+              value: "AccountService"
+            - name: TrackerServiceName
+              value: "AccountService"
+            - name: ASPNETCORE_URLS
+              value: "http://+:40004"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "40004"
+            - name: MetricsPort
+              value: "40104"
+            - name: IsStartAsync
+              value: "false"
+            - name: GeneralServiceUrl
+              value: "http://general-service.npon-apps.svc.cluster.local:40000"
+            - name: AccountServiceUrl
+              value: "http://account-service.npon-apps.svc.cluster.local:40004"
+            - name: TrackerServiceUrl
+              value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
+            - name: IsUseTrackerLogPipeline
+              value: "true"
+            - name: TrackerLogCapturePayload
+              value: "true"
+            - name: IsUsePostgres
+              value: "true"
+            - name: PostgresConnectionString
+              value: "Host=postgres.npon-data.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=account;"
+            - name: ConnectionString
+              value: "Host=postgres.npon-data.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=account;"
+            - name: IsUseRedisCache
+              value: "true"
+            - name: RedisConnectString
+              value: "dragonfly.npon-messaging.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: IsUseRabbitMq
+              value: "true"
+            - name: RabbitMqConnection
+              value: "amqp://rabbitmq:password@rabbitmq.npon-messaging.svc.cluster.local:5672/"
+            - name: RabbitMqExchangeName
+              value: "NpOn_V2.AccountService"
+            - name: IsUseKafka
+              value: "true"
+            - name: KafkaConnection
+              value: "redpanda.npon-messaging.svc.cluster.local:9092"
+            - name: KafkaTopicName
+              value: "NpOn_V2.AccountService"
+            - name: SaslUsername
+              value: "npon_admin"
+            - name: SaslPassword
+              value: "npon_admin_pass"
+            - name: LoginTokenExpiresTime
+              value: "480"
+            - name: RefreshTokenExpiredTime
+              value: "16"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,GeneralService,TrackerService"
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 40104
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 40104
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: account-service
+  namespace: npon-apps
+  labels:
+    app: account-service
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "40104"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: account-service
+  ports:
+    - name: grpc
+      port: 40004
+      targetPort: 40004
+    - name: metrics
+      port: 40104
+      targetPort: 40104

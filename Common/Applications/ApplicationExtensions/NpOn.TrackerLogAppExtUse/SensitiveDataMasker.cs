@@ -33,6 +33,11 @@ public static partial class SensitiveDataMasker
         RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex KeyValuePairSensitiveRegex();
 
+    [GeneratedRegex(
+        "(?<prefix>\\bBearer\\s+)(?<val>[A-Za-z0-9\\-_\\.=+/]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex BearerTokenRegex();
+
     /// <summary>
     /// Determines whether a field, query parameter, or header name matches any sensitive key pattern.
     /// </summary>
@@ -280,6 +285,9 @@ public static partial class SensitiveDataMasker
             input,
             m => $"{m.Groups[1].Value}\"{TrackerPipelineConstants.MaskedValue}\"");
         masked = KeyValuePairSensitiveRegex().Replace(
+            masked,
+            m => $"{m.Groups["prefix"].Value}{TrackerPipelineConstants.MaskedValue}");
+        masked = BearerTokenRegex().Replace(
             masked,
             m => $"{m.Groups["prefix"].Value}{TrackerPipelineConstants.MaskedValue}");
         return masked;

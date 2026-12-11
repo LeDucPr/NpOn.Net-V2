@@ -1,0 +1,130 @@
+# ==============================================================================
+# TRACKER SERVICE (3-Partition Telemetry & ClickHouse Sink) — Namespace: npon-apps
+# Internal ClusterIP: :40003 (gRPC HTTP/2), :40013 (HTTP/1.1 /metrics)
+# ==============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracker-service
+  namespace: npon-apps
+  labels:
+    app: tracker-service
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tracker-service
+  template:
+    metadata:
+      labels:
+        app: tracker-service
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: apps
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "40013"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: tracker-service
+          image: npon-v2-aiot-backend-trackerservice:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 40003
+              name: grpc
+            - containerPort: 40013
+              name: metrics
+          env:
+            - name: AppName
+              value: "TrackerService"
+            - name: HostDomain
+              value: "http://0.0.0.0"
+            - name: HostPort
+              value: "40003"
+            - name: MetricsPort
+              value: "40013"
+            - name: IsStartAsync
+              value: "true"
+            - name: GeneralServiceUrl
+              value: "http://general-service.npon-apps.svc.cluster.local:40000"
+            - name: AccountServiceUrl
+              value: "http://account-service.npon-apps.svc.cluster.local:40004"
+            - name: TrackerServiceUrl
+              value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
+            - name: IsUseClickhouse
+              value: "true"
+            - name: ClickHouseConnectionString
+              value: "Host=clickhouse.npon-data.svc.cluster.local;Port=8123;User=default;Password=password;Database=np_on_db;"
+            - name: IsUseRedisCache
+              value: "true"
+            - name: RedisConnectString
+              value: "dragonfly.npon-messaging.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: IsUseKafka
+              value: "true"
+            - name: KafkaConnection
+              value: "redpanda.npon-messaging.svc.cluster.local:9092"
+            - name: KafkaTopicName
+              value: "npon.logs.normal"
+            - name: SaslUsername
+              value: "npon_admin"
+            - name: SaslPassword
+              value: "npon_admin_pass"
+            - name: InterServiceAllowedIdentities
+              value: "SSO,AccountService,GeneralService,TrackerService"
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 40013
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 40013
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2000m"
+              memory: "1536Mi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tracker-service
+  namespace: npon-apps
+  labels:
+    app: tracker-service
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "40013"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: tracker-service
+  ports:
+    - name: grpc
+      port: 40003
+      targetPort: 40003
+    - name: metrics
+      port: 40013
+      targetPort: 40013

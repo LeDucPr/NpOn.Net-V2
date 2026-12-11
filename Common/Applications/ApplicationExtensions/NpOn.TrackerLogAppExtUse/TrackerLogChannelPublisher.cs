@@ -12,6 +12,8 @@ public sealed class TrackerLogChannelPublisher : ITrackerLogPublisher
     private readonly Channel<TrackerTelemetryRecord> _warningChannel;
     private readonly Channel<TrackerTelemetryRecord> _normalChannel;
 
+    private readonly TrackerClientMetrics? _metrics;
+
     private long _errorDroppedCount;
     private long _warningDroppedCount;
     private long _normalDroppedCount;
@@ -19,8 +21,10 @@ public sealed class TrackerLogChannelPublisher : ITrackerLogPublisher
     public TrackerLogChannelPublisher(
         int errorCapacity = TrackerPipelineConstants.ErrorChannelCapacity,
         int warningCapacity = TrackerPipelineConstants.WarningChannelCapacity,
-        int normalCapacity = TrackerPipelineConstants.NormalChannelCapacity)
+        int normalCapacity = TrackerPipelineConstants.NormalChannelCapacity,
+        TrackerClientMetrics? metrics = null)
     {
+        _metrics = metrics;
         _errorChannel = CreateChannel(ETrackerPipelineSeverity.Error, errorCapacity, BoundedChannelFullMode.DropOldest);
         _warningChannel = CreateChannel(ETrackerPipelineSeverity.Warning, warningCapacity, BoundedChannelFullMode.DropOldest);
         _normalChannel = CreateChannel(ETrackerPipelineSeverity.Normal, normalCapacity, BoundedChannelFullMode.DropWrite);
@@ -36,7 +40,12 @@ public sealed class TrackerLogChannelPublisher : ITrackerLogPublisher
         try
         {
             var writer = GetWriter(record.SeverityBucket);
-            return writer.TryWrite(record);
+            bool written = writer.TryWrite(record);
+            if (written)
+                _metrics?.TrackEnqueued();
+            else
+                _metrics?.TrackDropped();
+            return written;
         }
         catch
         {

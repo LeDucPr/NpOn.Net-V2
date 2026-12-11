@@ -1,0 +1,103 @@
+# ==============================================================================
+# ALERTMANAGER — Namespace: npon-observability
+# Service DNS: alertmanager.npon-observability.svc.cluster.local:9093 (ClusterIP)
+# Uses dedicated ConfigMap `alertmanager-config` (fixes subPath directory bug).
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: npon-observability
+  labels:
+    app: alertmanager
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+data:
+  alertmanager.yml: |
+    global:
+      smtp_smarthost: 'localhost:25'
+      smtp_from: 'alertmanager@npon.local'
+    route:
+      receiver: 'default-receiver'
+      group_by: ['alertname', 'service']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 3h
+    receivers:
+      - name: 'default-receiver'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: npon-observability
+  labels:
+    app: alertmanager
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: observability
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.27.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config.file=/etc/alertmanager/config.yml"
+          ports:
+            - containerPort: 9093
+              name: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager/config.yml
+              subPath: alertmanager.yml
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9093
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9093
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: npon-observability
+  labels:
+    app: alertmanager
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: observability
+spec:
+  type: ClusterIP
+  selector:
+    app: alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: 9093

@@ -1,0 +1,111 @@
+# ==============================================================================
+# DRAGONFLY (Redis-Compatible Cache) — Namespace: npon-messaging
+# Service DNS: dragonfly.npon-messaging.svc.cluster.local:6379 (ClusterIP)
+# ==============================================================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dragonfly-secret
+  namespace: npon-messaging
+  labels:
+    app: dragonfly
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: messaging
+type: Opaque
+stringData:
+  REDIS_PASSWORD: "NpOn.Net-V2_Dragonfly"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dragonfly
+  namespace: npon-messaging
+  labels:
+    app: dragonfly
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: messaging
+spec:
+  type: ClusterIP
+  selector:
+    app: dragonfly
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dragonfly
+  namespace: npon-messaging
+  labels:
+    app: dragonfly
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: messaging
+spec:
+  serviceName: dragonfly
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dragonfly
+  template:
+    metadata:
+      labels:
+        app: dragonfly
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: messaging
+    spec:
+      containers:
+        - name: dragonfly
+          image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--logtostderr"
+            - "--requirepass=$(REDIS_PASSWORD)"
+            - "--cache_mode=true"
+            - "--maxmemory=1536mb"
+            - "--proactor_threads=4"
+            - "--dir=/data"
+            - "--snapshot_cron=*/5 * * * *"
+          ports:
+            - containerPort: 6379
+              name: redis
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dragonfly-secret
+                  key: REDIS_PASSWORD
+            - name: DFLY_requirepass
+              valueFrom:
+                secretKeyRef:
+                  name: dragonfly-secret
+                  key: REDIS_PASSWORD
+          volumeMounts:
+            - name: dragonfly-data
+              mountPath: /data
+          readinessProbe:
+            tcpSocket:
+              port: 6379
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 6379
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+  volumeClaimTemplates:
+    - metadata:
+        name: dragonfly-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

@@ -43,3 +43,26 @@ Mọi AI Bot khi đọc, đánh giá hoặc tạo mới mã nguồn phải duy�
 - [ ] **No Diagnostic Printfs**: Tuyệt đối không để lại `Console.WriteLine` trong mã nguồn sản phẩm.
 - [ ] **Async/Await Hygiene**: Không bao giờ sử dụng `.Result` hoặc `.Wait()` gây thread pool starvation / deadlock. Luôn sử dụng `await` hoặc `ValueTask<T>`.
 
+---
+
+## 6. Liên Kết Quy Chuẩn Mở Rộng (Cross-References)
+
+- **Clean Code & Readability C#/.NET 10** (đặt tên `_camelCase`/`s_camelCase`, **Guard Clauses**, độ sâu lồng ghép $\le 3$, XML docs, bảo vệ hot-path IL Emit): xem [csharp-clean-code](../csharp-clean-code/SKILL.md).
+- **Clean System Boundaries & DI** (cấm **Service Locator**, **Captive Dependency**, `BuildServiceProvider()`, static callback side-effects, tách `HttpCommonProgram` khỏi Microservices): xem [clean-boundaries-di](../clean-boundaries-di/SKILL.md).
+- **Observability & Correlation** (W3C `traceparent` / `TraceId` + `CorrelationId`, `[LoggerMessage]` zero-allocation, `SensitiveDataMasker`, Dual-Tier Fallback chống mất log): xem [observability-logging-correlation](../observability-logging-correlation/SKILL.md).
+
+---
+
+## 🇻🇳 Bảng Dịch & Mô Tả Thuật Ngữ (Tiếng Anh → Tiếng Việt → Mô Tả Tiếng Việt)
+
+| Thuật ngữ Tiếng Anh | Dịch sang Tiếng Việt | Mô tả Tiếng Việt |
+| :--- | :--- | :--- |
+| **Captive Dependency** | Phụ thuộc bị giam cầm vòng đời | Lỗi DI khi `Singleton` giữ `Scoped` hoặc `IDisposable` `Transient`, gây lỗi đồng thời và rò rỉ tài nguyên. |
+| **Dynamic IL Emit** | Sinh mã trung gian IL động lúc chạy | Tạo delegate ánh xạ bằng `DynamicMethod` đạt tốc độ native, tuyệt đối không thay bằng Reflection trên hot-path. |
+| **Gateway Isolation** | Cô lập cổng giao tiếp Gateway | Đảm bảo `Controllers/` không chứa bất kỳ driver DB hay logic lưu trữ trực tiếp nào. |
+| **Guard Clauses** | Mệnh đề kiểm tra biên đầu hàm | Kiểm tra điều kiện bất hợp lệ ngay đầu phương thức (`ThrowIfNull`) để giảm lồng ghép sâu. |
+| **Magic Numbers** | Con số ma thuật vô nghĩa | Số nguyên trần thay cho trạng thái/loại hành động, bị cấm để nhường chỗ cho Strongly-Typed Enums. |
+| **Optimistic Concurrency Control (OCC)** | Kiểm soát xung đột đồng thời lạc quan | Xác minh `version` khi cập nhật thực thể Saga để ngăn ghi đè sai thứ tự mà không cần khóa DB. |
+| **Zero-Allocation** | Không cấp phát bộ nhớ rác | Tối ưu vòng lặp bằng `ArrayPool<T>`, `IObjectPoolStore` và `[LoggerMessage]` để giữ `GC Gen2 = 0`. |
+
+

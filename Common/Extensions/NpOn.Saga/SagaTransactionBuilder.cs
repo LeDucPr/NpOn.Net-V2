@@ -499,27 +499,114 @@ public sealed class SagaTransactionBuilder
     public async Task<SagaCommitResult> CommitOrThrowAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        long startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        Guid telemetrySagaId = IndexerMode.CreateSagaId();
+        var observer = _runtimeContext.TelemetryObserver;
+        string? traceId = observer?.CurrentTraceId ?? System.Diagnostics.Activity.Current?.TraceId.ToString();
+        string? correlationId = observer?.CurrentCorrelationId ?? traceId;
+        string entityType = _primaryMeta?.TableName ?? "saga_transaction";
+        string opName = $"Saga{_primaryAction}";
+        string entityKey = _primaryEntityKeyOverride
+                           ?? (_primaryDomain != null && _primaryMeta != null
+                               ? _primaryMeta.GetEntityKeyString(_primaryDomain)
+                               : string.Empty);
 
-        SagaEngineCapabilities? resolvedCaps = _repository is ISagaDbAdapter capabilityAdapter
-            ? await capabilityAdapter.ResolveCapabilitiesAsync(ct).ConfigureAwait(false)
-            : null;
-
-        EnforceEngineCapabilitiesUpfront(resolvedCaps);
-
-        await ResolvePendingAutoLookupsAsync().ConfigureAwait(false);
-
-        if (_repository is IPostgresFactoryWrapper pgRepository)
+        try
         {
-            return await CommitPostgresAsync(pgRepository, ct).ConfigureAwait(false);
-        }
+            SagaEngineCapabilities? resolvedCaps = _repository is ISagaDbAdapter capabilityAdapter
+                ? await capabilityAdapter.ResolveCapabilitiesAsync(ct).ConfigureAwait(false)
+                : null;
 
-        if (_repository is ISagaDbAdapter sagaAdapter)
+            EnforceEngineCapabilitiesUpfront(resolvedCaps);
+
+            await ResolvePendingAutoLookupsAsync().ConfigureAwait(false);
+
+            SagaCommitResult result;
+            if (_repository is IPostgresFactoryWrapper pgRepository)
+            {
+                result = await CommitPostgresAsync(pgRepository, ct).ConfigureAwait(false);
+            }
+            else if (_repository is ISagaDbAdapter sagaAdapter)
+            {
+                result = await CommitViaAdapterAsync(sagaAdapter, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                throw new NotSupportedException(
+                    $"Repository '{_repository.GetType().Name}' (Engine={_repository.GetDbType()}) does not implement ISagaDbAdapter.");
+            }
+
+            if (observer != null)
+            {
+                double elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                observer.Observe(new SagaTelemetryEvent(
+                    Stage: ESagaTelemetryStage.CommitSucceeded,
+                    EntityType: entityType,
+                    CompositeKey: entityKey,
+                    OperationName: opName,
+                    SagaId: telemetrySagaId,
+                    TraceId: traceId,
+                    CorrelationId: correlationId,
+                    IsSuccess: result.Succeeded,
+                    IsWarning: false,
+                    DurationMs: elapsedMs,
+                    Summary: $"Inserted={result.InsertedCount}; Updated={result.UpdatedCount}; NoOp={result.NoOpCount}; Outbox={result.OutboxInsertedCount}; Audit={result.AuditEnqueuedCount}",
+                    AffectedRows: result.InsertedCount + result.UpdatedCount));
+
+                if (result.OutboxInsertedCount > 0)
+                {
+                    observer.Observe(new SagaTelemetryEvent(
+                        Stage: ESagaTelemetryStage.OutboxEnqueued,
+                        EntityType: entityType,
+                        CompositeKey: entityKey,
+                        OperationName: opName,
+                        SagaId: telemetrySagaId,
+                        TraceId: traceId,
+                        CorrelationId: correlationId,
+                        IsSuccess: true,
+                        IsWarning: false,
+                        DurationMs: elapsedMs,
+                        Summary: $"OutboxEnqueued={result.OutboxInsertedCount}",
+                        AffectedRows: result.OutboxInsertedCount));
+                }
+
+                if (result.AuditEnqueuedCount > 0)
+                {
+                    observer.Observe(new SagaTelemetryEvent(
+                        Stage: ESagaTelemetryStage.MergeDeltaAudited,
+                        EntityType: entityType,
+                        CompositeKey: entityKey,
+                        OperationName: opName,
+                        SagaId: telemetrySagaId,
+                        TraceId: traceId,
+                        CorrelationId: correlationId,
+                        IsSuccess: true,
+                        IsWarning: false,
+                        DurationMs: elapsedMs,
+                        Summary: $"AuditEnqueued={result.AuditEnqueuedCount}",
+                        AffectedRows: result.AuditEnqueuedCount));
+                }
+            }
+
+            return result;
+        }
+        catch (SagaConcurrencyConflictException occEx)
         {
-            return await CommitViaAdapterAsync(sagaAdapter, ct).ConfigureAwait(false);
+            observer?.Observe(new SagaTelemetryEvent(
+                Stage: ESagaTelemetryStage.OccConflict,
+                EntityType: occEx.EntityTypeName ?? entityType,
+                CompositeKey: occEx.EntityKey ?? entityKey,
+                OperationName: opName,
+                SagaId: telemetrySagaId,
+                TraceId: traceId,
+                CorrelationId: correlationId,
+                IsSuccess: false,
+                IsWarning: true,
+                DurationMs: System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+                ErrorCode: EErrorCode.ConcurrencyConflict.ToString(),
+                ErrorMessage: occEx.Message));
+            throw;
         }
-
-        throw new NotSupportedException(
-            $"Repository '{_repository.GetType().Name}' (Engine={_repository.GetDbType()}) does not implement ISagaDbAdapter.");
     }
 
     private void EnforceEngineCapabilitiesUpfront(SagaEngineCapabilities? resolvedCapabilities = null)
