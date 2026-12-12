@@ -46,7 +46,7 @@ EOF
 
 issue_svid "sso" "envoy-sso"
 issue_svid "accountservice" "envoy-account"
-issue_svid "generalservice" "envoy-general"
+issue_svid "queryservice" "envoy-query"
 
 rm -f "${CERTS_DIR}/ca.srl"
 chmod 600 "${CERTS_DIR}"/*.key || true

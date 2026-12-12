@@ -9,20 +9,24 @@ using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HeaderConfig;
 using Controllers.NpOn.SSO.Controllers;
-using Controllers.NpOn.SSO.Services;
+using Controllers.NpOn.SSO.Security;
+using MicroServices.Account.Service.NpOn.IAccountService;
+using MicroServices.Tracker.Service.NpOn.ITrackerService;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using NpOn.CommonGrpcCall;
-using NpOn.Protos.Account.V1;
 
 namespace Controllers.NpOn.SSO;
 
-public sealed class Program : HttpCommonProgram
+/// <summary>
+/// Composition Root for the <c>NpOn.SSO</c> HTTP Edge &amp; Public gRPC Gateway.
+/// </summary>
+public sealed class Program : HttpEdgeProgram
 {
     protected override EInterServiceIdentity[] AllowedInterServiceIdentities =>
     [
         EInterServiceIdentity.AccountService,
-        EInterServiceIdentity.GeneralService
+        EInterServiceIdentity.QueryService
     ];
 
     private Program(string[] args) : base(args)
@@ -31,43 +35,53 @@ public sealed class Program : HttpCommonProgram
 
     public static async Task Main(string[] args)
     {
-        Program program = new Program(args);
+        var program = new Program(args);
         await program.RunAsync();
     }
 
-    protected override Task ConfigureServices(IServiceCollection services)
+    protected override async Task ConfigureServices(IServiceCollection services)
     {
-        HttpProtocols? protocols = null;
+        // Registers MVC controllers once with GuidEmptyAsNullConverter + WhenWritingNull JSON options.
+        await base.ConfigureServices(services).ConfigureAwait(false);
+
+        HttpProtocols? configuredProtocols = EApplicationConfiguration.KestrelServerOptions
+            .GetAppSettingConfig()
+            .AsEmptyString()
+            .ToEnum<HttpProtocols>();
+
         if (EApplicationConfiguration.IsUseGrpcStandardMode.GetAppSettingConfig().AsDefaultBool())
         {
-            var serviceName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
+            string serviceName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
+            services.AddNpOnKestrel()
+                .AddNpOnGrpc();
+
             services
-                .AddDefaultKestrelListenConfig(out protocols)
-                .AddGrpcDefaultMode()
                 .AddScoped<GrpcHeaderConfig>(sp => new GrpcHeaderConfig(
                     EGrpcEndUseType.InternalServer,
                     null,
                     sp.GetRequiredService<IInterServiceTokenService>(),
                     serviceName))
-                .AddProtoConnectService(EUrlConfiguration.AccountServiceUrl, (s, url) =>
-                {
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountInfoProtoService.AccountInfoProtoServiceClient>(url);
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AuthenticationProtoService.AuthenticationProtoServiceClient>(url);
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountPermissionProtoService.AccountPermissionProtoServiceClient>(url);
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountGroupProtoService.AccountGroupProtoServiceClient>(url);
-                });
+                .AddConnectService(
+                    new AccountServiceClientResolver(),
+                    eUrlConfiguration: EUrlConfiguration.AccountServiceUrl)
+                .AddConnectService(
+                    new TrackerServiceClientResolver(),
+                    eUrlConfiguration: EUrlConfiguration.TrackerServiceUrl);
         }
 
-        services.UseCorsDefaultMode() // cors
-            .UseTokenValidatorDefaultMode() // valid custom logic for yours 
-            .AddTrackerLogPipeline();
+        services.AddNpOnCors()
+            .AddNpOnJwtSecurity()
+            .AddSessionClient<AccountGrpcSessionClient>()
+            .AddPermissionSyncClient<AccountGrpcPermissionSyncClient>();
+        services.AddNpOnTracker();
 
         int grpcHostPort = EApplicationConfiguration.PublicGrpcHostPort.GetAppSettingConfig().AsDefaultInt();
-        if (grpcHostPort != 0 && protocols != null)
+        if (grpcHostPort != 0 && configuredProtocols.HasValue)
         {
             int basePort = EApplicationConfiguration.HostPort.GetAppSettingConfig().AsDefaultInt();
-            HttpProtocols[] combineProtocols = [(HttpProtocols)protocols, HttpProtocols.Http1];
+            HttpProtocols[] combinedProtocols = [configuredProtocols.Value, HttpProtocols.Http1];
             var authMode = InterServiceAuthConfigHelper.ResolveAuthMode();
+
             services.AddOptions<KestrelServerOptions>()
                 .Configure<IServiceProvider>((options, sp) =>
                 {
@@ -75,24 +89,23 @@ public sealed class Program : HttpCommonProgram
                         ? sp.GetService<IInterServiceCertificateService>()
                         : null;
 
-                    options.ListenAnyIP(basePort, // json (rest api) + optional internal grpc
-                        listenOptions =>
+                    options.ListenAnyIP(basePort, listenOptions =>
+                    {
+                        listenOptions.Protocols = combinedProtocols.CombineFlags();
+                        if (authMode == EInterServiceAuthMode.Mtls && certService != null)
                         {
-                            listenOptions.Protocols = combineProtocols.CombineFlags();
-                            if (authMode == EInterServiceAuthMode.Mtls && certService != null)
-                            {
-                                listenOptions.ApplyInterServiceMtls(certService, ClientCertificateMode.AllowCertificate);
-                            }
-                        });
-                    options.ListenAnyIP(grpcHostPort,
-                        listenOptions =>
+                            listenOptions.ApplyInterServiceMtls(certService, ClientCertificateMode.AllowCertificate);
+                        }
+                    });
+
+                    options.ListenAnyIP(grpcHostPort, listenOptions =>
+                    {
+                        listenOptions.Protocols = configuredProtocols.Value;
+                        if (authMode == EInterServiceAuthMode.Mtls && certService != null)
                         {
-                            listenOptions.Protocols = (HttpProtocols)protocols;
-                            if (authMode == EInterServiceAuthMode.Mtls && certService != null)
-                            {
-                                listenOptions.ApplyInterServiceMtls(certService, ClientCertificateMode.RequireCertificate);
-                            }
-                        });
+                            listenOptions.ApplyInterServiceMtls(certService, ClientCertificateMode.RequireCertificate);
+                        }
+                    });
                 });
         }
 
@@ -100,25 +113,16 @@ public sealed class Program : HttpCommonProgram
         {
             services.AddHostedService<HostingApp>();
         }
+    }
 
-        services.AddControllers();
-        services.AddControllers()
-            .AddApplicationPart(typeof(HttpCommonProgram).Assembly); // NpOn.CommonRest(Api)Application
-
-        return Task.CompletedTask;
+    protected override void ConfigurePreAuthPipeline(WebApplication app)
+    {
+        app.UseTrackerGatewayLogging();
     }
 
     protected override Task ConfigurePipeline(WebApplication app)
     {
-        app.UseTrackerGatewayLogging();
-
-        app.MapGrpcService<SsoAccountProtoGrpcService>();
         app.MapGrpcService<AccountController>();
-
-        if (EApplicationConfiguration.IsUseMiddlewareLogger.GetAppSettingConfig().AsDefaultBool())
-        {
-            // app.UseRequestResponseLogging();
-        }
 
         app.ExportStandaloneProtoFileOnDev(typeof(Program).Assembly);
 

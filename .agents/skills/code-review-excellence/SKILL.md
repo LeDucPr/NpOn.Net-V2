@@ -13,7 +13,7 @@ Mọi AI Bot khi đọc, đánh giá hoặc tạo mới mã nguồn phải duy�
 
 ## 1. Kiểm Soát Ranh Giới Kiến Trúc (Architecture & Layer Boundaries)
 - [ ] **Gateway Isolation**: Các Controller trong `Controllers/` KHÔNG chứa bất kỳ tham chiếu nào tới `NpgsqlConnection`, `SqlConnection` hay DB driver nào. Mọi giao tiếp với backend phải qua gRPC Code-First (`protobuf-net.Grpc`).
-- [ ] **Domain Immutability**: Các Domain Entity và Contract DTO phải được định nghĩa bằng `record` với thuộc tính `init-only` (`public string Name { get; init; }`).
+- [ ] **Domain & DTO Immutability**: Các Domain Entity, Options và Result DTO mới ưu tiên định nghĩa bằng `record` với thuộc tính `init-only` (`public string Name { get; init; }`); riêng các `*RModel` được Dynamic IL Emit ánh xạ trực tiếp, `NpOnBaseGrpcObject` và Protobuf DTO giữ `{ get; set; }` khả biến (đồng bộ với Mục 6) trừ khi đã vượt qua toàn bộ `DynamicObjectMapper`, `FieldMap` và `ProtobufRoundTrip` tests.
 - [ ] **Central Package Management**: Không có thẻ `<PackageReference>` nào chứa thuộc tính `Version="..."` trong các file `.csproj`.
 
 ---
@@ -45,8 +45,19 @@ Mọi AI Bot khi đọc, đánh giá hoặc tạo mới mã nguồn phải duy�
 
 ---
 
-## 6. Liên Kết Quy Chuẩn Mở Rộng (Cross-References)
+## 6. Fluent Extension `.Method()` & Độ Dễ Đọc Cho Junior (**Junior Readability**)
+- [ ] **Quy ước tiền tố Fluent `.Method()`**: `IServiceCollection` dùng `AddNpOn*` (TUYỆT ĐỐI không đặt tên `Use*` trên `IServiceCollection`, chỉ giữ `[Obsolete]` forwarder nếu cần bảo toàn test seam); Sub-builder `INpOn*Builder` dùng `With*`; `IApplicationBuilder` dùng `UseNpOn*`; `IEndpointRouteBuilder` dùng `MapNpOn*`.
+- [ ] **Không tham số `out` trong DI Extensions**: Không viết `AddDefaultKestrelListenConfig(out protocols)` — chuyển sang Options/Fluent builder và kiểm định `ValidateOnBuild = true` + `ValidateScopes = true`.
+- [ ] **Độ sâu lồng ghép $\le 3$ & Guard Clauses**: Dùng `ArgumentNullException.ThrowIfNull(...)` và **Early Return** (*Thoát hàm sớm*) ở đầu hàm để giữ luồng code phẳng cho lập trình viên mới đọc hiểu.
+- [ ] **Bảo toàn Stack Trace & Kỷ luật lỗi**: Luôn dùng `throw;` (tuyệt đối cấm `throw e;`), đúng log level (`LogWarning` gọi `logger.LogWarning`), không dùng bitwise `&` trên `bool`, không để chuỗi thông báo/comment thiếu chuyên nghiệp.
+- [ ] **XML Documentation & An toàn DTO Immutability**: Có `/// <summary>` trên mọi `public` API; dùng `record` cho Options/Result DTO mới nhưng không ép chuyển các `*RModel`/`NpOnBaseGrpcObject`/Entity được IL Emit ánh xạ nếu chưa pass toàn bộ `DynamicObjectMapper`, `FieldMap` và `ProtobufRoundTrip` tests.
 
+---
+
+## 7. Liên Kết Quy Chuẩn Mở Rộng (Cross-References)
+
+- **Kiến trúc Fluent Extension `.Method()` chuẩn `.NET 10`** (`AddNpOn*`/`With*`/`UseNpOn*`/`MapNpOn*`, `IOptions<T>` + `ValidateOnStart`, tách Host/SDK): xem [dotnet-fluent-extension-architecture](../dotnet-fluent-extension-architecture/SKILL.md).
+- **Quy trình Kiểm soát chéo & Bộ tiêu chí 10 điểm (`CR-01`–`CR-10`)**: xem [cross-review-governance](../cross-review-governance/SKILL.md).
 - **Clean Code & Readability C#/.NET 10** (đặt tên `_camelCase`/`s_camelCase`, **Guard Clauses**, độ sâu lồng ghép $\le 3$, XML docs, bảo vệ hot-path IL Emit): xem [csharp-clean-code](../csharp-clean-code/SKILL.md).
 - **Clean System Boundaries & DI** (cấm **Service Locator**, **Captive Dependency**, `BuildServiceProvider()`, static callback side-effects, tách `HttpCommonProgram` khỏi Microservices): xem [clean-boundaries-di](../clean-boundaries-di/SKILL.md).
 - **Observability & Correlation** (W3C `traceparent` / `TraceId` + `CorrelationId`, `[LoggerMessage]` zero-allocation, `SensitiveDataMasker`, Dual-Tier Fallback chống mất log): xem [observability-logging-correlation](../observability-logging-correlation/SKILL.md).
@@ -59,8 +70,11 @@ Mọi AI Bot khi đọc, đánh giá hoặc tạo mới mã nguồn phải duy�
 | :--- | :--- | :--- |
 | **Captive Dependency** | Phụ thuộc bị giam cầm vòng đời | Lỗi DI khi `Singleton` giữ `Scoped` hoặc `IDisposable` `Transient`, gây lỗi đồng thời và rò rỉ tài nguyên. |
 | **Dynamic IL Emit** | Sinh mã trung gian IL động lúc chạy | Tạo delegate ánh xạ bằng `DynamicMethod` đạt tốc độ native, tuyệt đối không thay bằng Reflection trên hot-path. |
+| **Early Return** | Thoát hàm sớm | Trả về ngay đầu hàm khi không thỏa điều kiện để giữ luồng xử lý chính phẳng và dễ đọc. |
+| **Fluent Extension Methods** | Phương thức mở rộng gọi chuỗi liên tiếp | Chuỗi gọi `AddNpOn*().With*()` / `UseNpOn*()` / `MapNpOn*()` chuẩn .NET không dùng `out` param hay `Use*` trên `IServiceCollection`. |
 | **Gateway Isolation** | Cô lập cổng giao tiếp Gateway | Đảm bảo `Controllers/` không chứa bất kỳ driver DB hay logic lưu trữ trực tiếp nào. |
 | **Guard Clauses** | Mệnh đề kiểm tra biên đầu hàm | Kiểm tra điều kiện bất hợp lệ ngay đầu phương thức (`ThrowIfNull`) để giảm lồng ghép sâu. |
+| **Junior Readability** | Độ dễ đọc cho lập trình viên mới | Yêu cầu code phẳng ($\le 3$ cấp), guard clauses rõ ràng, `throw;` chuẩn và không chứa chuỗi phản cảm. |
 | **Magic Numbers** | Con số ma thuật vô nghĩa | Số nguyên trần thay cho trạng thái/loại hành động, bị cấm để nhường chỗ cho Strongly-Typed Enums. |
 | **Optimistic Concurrency Control (OCC)** | Kiểm soát xung đột đồng thời lạc quan | Xác minh `version` khi cập nhật thực thể Saga để ngăn ghi đè sai thứ tự mà không cần khóa DB. |
 | **Zero-Allocation** | Không cấp phát bộ nhớ rác | Tối ưu vòng lặp bằng `ArrayPool<T>`, `IObjectPoolStore` và `[LoggerMessage]` để giữ `GC Gen2 = 0`. |

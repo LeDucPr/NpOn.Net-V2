@@ -29,7 +29,7 @@ public class MySqlConfigDto
     public List<string> Endpoints { get; set; } = new();
 }
 
-public class MySqlAllTypesRModel : NpOnBaseGrpcObject
+public sealed record MySqlAllTypesRModel : NpOnBaseGrpcObject
 {
     public sbyte ColTinyIntSigned { get; set; }
     public short ColSmallInt { get; set; }

@@ -1,4 +1,5 @@
 ﻿using Common.Extensions.NpOn.CommonDb.DbCommands;
+using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults.Extensions;
@@ -6,7 +7,7 @@ using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
 using MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 using MicroServices.Account.Definitions.NpOn.AccountConstant;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
-using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.GeneralProtoClient;
+using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.QueryProtoClient;
 using MicroServices.Account.StorageAdapter.NpOn.IAccountStorageAdapter;
 using NpgsqlTypes;
 
@@ -14,14 +15,15 @@ namespace MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter;
 
 public class AccountPermissionStorageAdapter(
     IPostgresFactoryWrapper postgresFactoryWrapper,
-    IGeneralCommandClient generalCommandClient
+    IQueryCommandClient queryCommandClient
 ) : IAccountPermissionStorageAdapter
 {
     public async Task<List<AccountPermissionExceptionRModel>?> AccountPermissionExceptionGetByAccountId(
         string accountId)
     {
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountPermissionServiceQueryCode.AccountExceptionControllersGetByAccountId);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountPermissionServiceQueryCode.AccountExceptionControllersGetByAccountId,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command
@@ -36,8 +38,9 @@ public class AccountPermissionStorageAdapter(
 
         try
         {
-            var command = await generalCommandClient.GetExecCommandAsync(
-                AccountPermissionServiceQueryCode.AccountExceptionControllersDeleteOldVersionByHostCode);
+            var command = await queryCommandClient.GetExecCommandAsync(
+                AccountPermissionServiceQueryCode.AccountExceptionControllersDeleteOldVersionByHostCode,
+                EDb.Postgres);
             if (command != null)
             {
                 var result = await postgresFactoryWrapper.Execute(command
@@ -49,7 +52,7 @@ public class AccountPermissionStorageAdapter(
         }
         catch
         {
-            // Fall through to parameterized SQL fallback when GeneralService lookup is unavailable/unseeded.
+            // Fall through to parameterized SQL fallback when QueryService lookup is unavailable/unseeded.
         }
 
         const string fallbackSql = """
@@ -71,8 +74,9 @@ public class AccountPermissionStorageAdapter(
         AccountPermissionExceptionGetByAccountIdAndControllerCodes(
             string accountId, string[] controllerCodes)
     {
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountPermissionServiceQueryCode.AccountExceptionControllersGetByAccountIdAndControllerCodes);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountPermissionServiceQueryCode.AccountExceptionControllersGetByAccountIdAndControllerCodes,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command
@@ -85,8 +89,9 @@ public class AccountPermissionStorageAdapter(
     {
         if (codes is not { Length: > 0 })
             return null;
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountPermissionServiceQueryCode.AccountPermissionControllerGetByCodes);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountPermissionServiceQueryCode.AccountPermissionControllerGetByCodes,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command
@@ -98,14 +103,13 @@ public class AccountPermissionStorageAdapter(
 
     public async Task<bool> AccountPermissionExceptionDeleteOrphaned()
     {
-        const string sql = """
-                           DELETE FROM acc_srv_account_permission_exception e
-                           WHERE NOT EXISTS (
-                               SELECT 1 FROM acc_srv_account_permission_controller c
-                               WHERE c.code = e.acc_srv_account_permission_controller_code
-                           );
-                           """;
-        var result = await postgresFactoryWrapper.ExecuteAsync(sql, []);
+        var lookup = await queryCommandClient.GetExecCommandResultAsync(
+            AccountPermissionServiceQueryCode.AccountPermissionExceptionDeleteOrphaned,
+            EDb.Postgres);
+        if (!lookup.Status || lookup.Data == null)
+            return false;
+
+        var result = await postgresFactoryWrapper.Execute(lookup.Data);
         return result?.Status ?? false;
     }
 
@@ -114,35 +118,16 @@ public class AccountPermissionStorageAdapter(
         if (controllerCodes is not { Length: > 0 })
             return true;
 
-        const string sql = """
-                           DELETE FROM acc_srv_account_permission_exception e
-                           USING acc_srv_account a, acc_srv_account_permission_controller c
-                           WHERE e.acc_srv_account_id = a.id
-                             AND e.acc_srv_account_permission_controller_code = c.code
-                             AND c.code = ANY(string_to_array(@controller_codes, ','))
-                             AND (
-                                 (
-                                     (COALESCE(a.permission, 0) & c.permission) <> 0
-                                     AND (c.required_permission IS NULL OR c.required_permission = 0 OR (COALESCE(a.permission, 0) & c.required_permission) <> 0)
-                                     AND e.access_permission = @enable_access
-                                 )
-                                 OR
-                                 (
-                                     (
-                                         (COALESCE(a.permission, 0) & c.permission) = 0
-                                         OR (c.required_permission IS NOT NULL AND c.required_permission <> 0 AND (COALESCE(a.permission, 0) & c.required_permission) = 0)
-                                     )
-                                     AND e.access_permission = @disable_access
-                                 )
-                             );
-                           """;
-        List<INpOnDbCommandParam> parameters =
-        [
-            new NpOnDbCommandParam("controller_codes", controllerCodes.AsArrayJoin()),
-            new NpOnDbCommandParam("enable_access", (int)EPermissionAccessController.Enable),
-            new NpOnDbCommandParam("disable_access", (int)EPermissionAccessController.Disable),
-        ];
-        var result = await postgresFactoryWrapper.ExecuteAsync(sql, parameters);
+        var lookup = await queryCommandClient.GetExecCommandResultAsync(
+            AccountPermissionServiceQueryCode.AccountPermissionExceptionsReconcile,
+            EDb.Postgres);
+        if (!lookup.Status || lookup.Data == null)
+            return false;
+
+        var result = await postgresFactoryWrapper.Execute(lookup.Data
+            .AddParameterValue("controller_codes", controllerCodes.AsArrayJoin())
+            .AddParameterValue("enable_access", (int)EPermissionAccessController.Enable)
+            .AddParameterValue("disable_access", (int)EPermissionAccessController.Disable));
         return result?.Status ?? false;
     }
 }

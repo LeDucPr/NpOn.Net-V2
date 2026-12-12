@@ -23,7 +23,7 @@ data:
   InterServiceUseMTLS: "false"
   InterServiceServiceMeshTrustDomain: "cluster.local"
   InterServiceTrustedProxyIps: "127.0.0.1,::1"
-  InterServiceAllowedIdentities: "sso-controller,account-service,general-service"
+  InterServiceAllowedIdentities: "sso-controller,account-service,query-service"
   InterServiceTokenLifetimeMinutes: "60"
   InterServiceKeyRotationMinutes: "360"
   LoginTokenExpiresTime: "480"

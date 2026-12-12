@@ -4,8 +4,11 @@ using ProtoBuf;
 
 namespace MicroServices.Tracker.Contract.NpOn.TrackerServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing a persisted log record from ClickHouse <c>system_log</c>.
+/// </summary>
 [ProtoContract]
-public class SystemLogRModel : BaseTrackerRModelFromGrpcTable
+public sealed record SystemLogRModel : BaseTrackerRModelFromGrpcTable
 {
     [ProtoMember(1)] public required Guid Id { get; set; }
     [ProtoMember(2)] public DateTime EventDate { get; set; }
@@ -31,6 +34,11 @@ public class SystemLogRModel : BaseTrackerRModelFromGrpcTable
     [ProtoMember(22)] public string? OutputSummary { get; set; }
     [ProtoMember(23)] public string? ClientIp { get; set; }
     [ProtoMember(24)] public string? AccountId { get; set; }
+    [ProtoMember(25)] public string? SpanId { get; set; }
+    [ProtoMember(26)] public string? ParentSpanId { get; set; }
+    [ProtoMember(27)] public string? TargetService { get; set; }
+    [ProtoMember(28)] public string? TargetEndpoint { get; set; }
+    [ProtoMember(29)] public string? AttributesJson { get; set; }
 
     protected override void FieldMapper()
     {
@@ -58,5 +66,10 @@ public class SystemLogRModel : BaseTrackerRModelFromGrpcTable
         FieldMap.Add(nameof(OutputSummary), "output_summary");
         FieldMap.Add(nameof(ClientIp), "client_ip");
         FieldMap.Add(nameof(AccountId), "account_id");
+        FieldMap.Add(nameof(SpanId), "span_id");
+        FieldMap.Add(nameof(ParentSpanId), "parent_span_id");
+        FieldMap.Add(nameof(TargetService), "target_service");
+        FieldMap.Add(nameof(TargetEndpoint), "target_endpoint");
+        FieldMap.Add(nameof(AttributesJson), "attributes_json");
     }
 }

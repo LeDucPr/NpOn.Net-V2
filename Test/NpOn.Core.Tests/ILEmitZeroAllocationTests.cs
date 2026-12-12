@@ -684,7 +684,10 @@ public class ILEmitZeroAllocationTests(ITestOutputHelper output)
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
+        int gen0Before = GC.CollectionCount(0);
+        int gen1Before = GC.CollectionCount(1);
         int gen2Before = GC.CollectionCount(2);
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < iterations; i++)
         {
@@ -693,9 +696,62 @@ public class ILEmitZeroAllocationTests(ITestOutputHelper output)
                 throw new InvalidOperationException("PageObjectMapper mismatch");
         }
         sw.Stop();
+        long allocDelta = Math.Max(0L, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+        int gen0Delta = GC.CollectionCount(0) - gen0Before;
+        int gen1Delta = GC.CollectionCount(1) - gen1Before;
         int gen2Delta = GC.CollectionCount(2) - gen2Before;
         double opsPerSec = iterations / Math.Max(0.0001, sw.Elapsed.TotalSeconds);
-        output.WriteLine($"[BENCH] Suite=PageObjectMapper_ToList_AccountRModel Iterations={iterations} OpsPerSec={opsPerSec:F0} Gen2={gen2Delta}");
+        output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"[BENCH] Suite=PageObjectMapper_ToList_AccountRModel Iterations={iterations} OpsPerSec={opsPerSec:F0} Gen0={gen0Delta} Gen1={gen1Delta} Gen2={gen2Delta} ExactAllocBytes={allocDelta}"));
+
+        Assert.Equal(0, gen2Delta);
+        Assert.True(opsPerSec > 10_000, $"Expected > 10,000 ops/sec, got {opsPerSec:F0}");
+    }
+
+    [Fact]
+    [Trait("Category", "Benchmark")]
+    public void VectorPage_ToList_100kSingleRowIterations_ShouldProduceZeroGen2Gc()
+    {
+        const int iterations = 100_000;
+        var expectedId = Guid.NewGuid();
+        var idBlock = new Common.Extensions.NpOn.ICommonDb.DbResults.Blocks.GuidBlock(1);
+        idBlock.Buffer[0] = expectedId;
+        var userBlock = new Common.Extensions.NpOn.ICommonDb.DbResults.Blocks.StringBlock(1);
+        userBlock.Buffer[0] = "p5_100k_user";
+        var passBlock = new Common.Extensions.NpOn.ICommonDb.DbResults.Blocks.StringBlock(1);
+        passBlock.Buffer[0] = "pw";
+        var statusBlock = new Common.Extensions.NpOn.ICommonDb.DbResults.Blocks.Int32Block(1);
+        statusBlock.Buffer[0] = (int)EAccountStatus.Active;
+
+        var nameMap = new Dictionary<string, int>
+        {
+            ["id"] = 0, ["username"] = 1, ["password"] = 2, ["status"] = 3
+        };
+        using var page = new Common.Extensions.NpOn.ICommonDb.DbResults.Blocks.NpOnDataPage(
+            1, [idBlock, userBlock, passBlock, statusBlock], nameMap);
+        var table = new MockVectorTableWrapper([page], nameMap);
+
+        for (int i = 0; i < 500; i++)
+            _ = table.ToList<AccountRModel>();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        int gen2Before = GC.CollectionCount(2);
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < iterations; i++)
+        {
+            var res = table.ToList<AccountRModel>();
+            if (res == null || res.Count != 1 || res[0].Id != expectedId)
+                throw new InvalidOperationException("VectorPage 100k mismatch");
+        }
+        sw.Stop();
+
+        int gen2Delta = GC.CollectionCount(2) - gen2Before;
+        double opsPerSec = iterations / Math.Max(0.0001, sw.Elapsed.TotalSeconds);
+        output.WriteLine($"VectorPage_ToList_100k: {opsPerSec:F0} ops/s, Gen2={gen2Delta}");
 
         Assert.Equal(0, gen2Delta);
         Assert.True(opsPerSec > 10_000, $"Expected > 10,000 ops/sec, got {opsPerSec:F0}");

@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing an explicit per-account controller permission exception.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionExceptionRModel : BaseAccountRModelFromGrpcTable
+public sealed record AccountPermissionExceptionRModel : BaseAccountRModelFromGrpcTable
 {
     [ProtoMember(1)] public Guid AccountId { get; set; }
     [ProtoMember(2)] public string ControllerCode { get; set; } = string.Empty;
@@ -25,7 +28,7 @@ public class AccountPermissionExceptionRModel : BaseAccountRModelFromGrpcTable
 /// zero-exception account from a Redis cache miss (null).
 /// </summary>
 [ProtoContract]
-public sealed class AccountPermissionExceptionCacheState
+public sealed record AccountPermissionExceptionCacheState
 {
     [ProtoMember(1)] public long CatalogVersion { get; set; }
     [ProtoMember(2)] public long BasePermissionMask { get; set; }
@@ -33,8 +36,11 @@ public sealed class AccountPermissionExceptionCacheState
     [ProtoMember(4)] public List<AccountPermissionExceptionCacheItem> Exceptions { get; set; } = [];
 }
 
+/// <summary>
+/// Cached controller permission override entry stored inside <see cref="AccountPermissionExceptionCacheState"/>.
+/// </summary>
 [ProtoContract]
-public sealed class AccountPermissionExceptionCacheItem
+public sealed record AccountPermissionExceptionCacheItem
 {
     [ProtoMember(1)] public string ControllerCode { get; set; } = string.Empty;
     [ProtoMember(2)] public EPermissionAccessController AccessPermission { get; set; }

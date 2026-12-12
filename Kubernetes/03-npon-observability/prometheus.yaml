@@ -2,7 +2,7 @@
 # PROMETHEUS — Namespace: npon-observability
 # Service DNS: prometheus.npon-observability.svc.cluster.local:9090
 # Scrapes full NpOn.Net-V2 fleet across namespaces:
-#   - npon-apps      : sso-controller:14023, account-service:40104, general-service:40100, tracker-service:40013
+#   - npon-apps      : sso-controller:14023, account-service:40104, query-service:40100, tracker-service:40013
 #   - npon-data      : clickhouse:9363, scylla:9180
 #   - npon-messaging : rabbitmq-metrics:15692, redpanda:9644
 # ==============================================================================
@@ -63,9 +63,9 @@ data:
             labels:
               service: 'AccountService'
               component: 'microservice'
-          - targets: ['general-service.npon-apps.svc.cluster.local:40100']
+          - targets: ['query-service.npon-apps.svc.cluster.local:40100']
             labels:
-              service: 'GeneralService'
+              service: 'QueryService'
               component: 'microservice'
       - job_name: 'npon-clickhouse'
         metrics_path: /metrics
@@ -79,9 +79,34 @@ data:
         metrics_path: /metrics
         scrape_interval: 30s
         static_configs:
-          - targets: ['scylla.npon-data.svc.cluster.local:9180']
+          - targets:
+              - 'scylla-0.scylla-headless.npon-data.svc.cluster.local:9180'
+              - 'scylla-1.scylla-headless.npon-data.svc.cluster.local:9180'
+              - 'scylla-2.scylla-headless.npon-data.svc.cluster.local:9180'
             labels:
               service: 'scylladb'
+              component: 'data'
+      - job_name: 'npon-yugabyte-master'
+        metrics_path: /prometheus-metrics
+        scrape_interval: 30s
+        static_configs:
+          - targets:
+              - 'yugabyte-0.yugabyte-headless.npon-data.svc.cluster.local:7000'
+              - 'yugabyte-1.yugabyte-headless.npon-data.svc.cluster.local:7000'
+              - 'yugabyte-2.yugabyte-headless.npon-data.svc.cluster.local:7000'
+            labels:
+              service: 'yugabyte-master'
+              component: 'data'
+      - job_name: 'npon-yugabyte-tserver'
+        metrics_path: /prometheus-metrics
+        scrape_interval: 30s
+        static_configs:
+          - targets:
+              - 'yugabyte-0.yugabyte-headless.npon-data.svc.cluster.local:9000'
+              - 'yugabyte-1.yugabyte-headless.npon-data.svc.cluster.local:9000'
+              - 'yugabyte-2.yugabyte-headless.npon-data.svc.cluster.local:9000'
+            labels:
+              service: 'yugabyte-tserver'
               component: 'data'
       - job_name: 'npon-rabbitmq'
         metrics_path: /metrics
@@ -185,6 +210,8 @@ metadata:
     npon.tier: observability
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: prometheus
@@ -205,6 +232,7 @@ spec:
             - "--config.file=/etc/prometheus/prometheus.yml"
             - "--storage.tsdb.path=/prometheus"
             - "--storage.tsdb.retention.time=15d"
+            - "--web.enable-lifecycle"
           ports:
             - containerPort: 9090
               name: http

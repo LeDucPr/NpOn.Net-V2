@@ -24,7 +24,7 @@ services:
       - npon-v2-backend-net
     # depends_on:
     #   - accountservice
-    #   - generalservice
+    #   - queryservice
     volumes:
       - ./keys/sso:/home/app/.aspnet/DataProtection-Keys
   #####endregion SSO Controller
@@ -39,7 +39,7 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
       - ASPNETCORE_URLS=http://+:40004
-      - GeneralServiceUrl=http://generalservice:40000
+      - QueryServiceUrl=http://queryservice:40000
       - IsUsePostgres=true
       - PostgresConnectionString=Host=host.docker.internal;Port=5432;Username=postgres;Password=password;Database=account;
       - ConnectionString=Host=host.docker.internal;Port=5432;Username=postgres;Password=password;Database=account;
@@ -61,16 +61,16 @@ services:
     networks:
       - npon-v2-backend-net
     # depends_on:
-    #   - generalservice
+    #   - queryservice
     volumes:
       - ./keys/accountservice:/home/app/.aspnet/DataProtection-Keys
   #####endregion Account Service
 
 
-  #####region General Service
-  generalservice:
-    container_name: generalservice
-    image: npon-v2-aiot-backend-generalservice:latest
+  #####region Query Service
+  queryservice:
+    container_name: queryservice
+    image: npon-v2-aiot-backend-queryservice:latest
     ports:
       - "40000:40000"
     extra_hosts:
@@ -89,7 +89,7 @@ services:
       - RedisConnectionNumber=100
       - RabbitMqConnection=amqp://rabbitmq:password@host.docker.internal:5672/
       - RabbitMqExchangeName=NpOn.MedicalService
-      - IsUseCachingExecutionGeneralService=true
+      - IsUseCachingExecutionQueryService=true
       - InterServiceRequireAuth=true
       - InterServiceAuthMode=Jwt
       - InterServiceUseMTLS=false
@@ -100,10 +100,10 @@ services:
     networks:
       - npon-v2-backend-net
     volumes:
-      - ./keys/generalservice:/home/app/.aspnet/DataProtection-Keys
+      - ./keys/queryservice:/home/app/.aspnet/DataProtection-Keys
   
-  # generalservice:
-  #   #    container_name: generalservice
+  # queryservice:
+  #   #    container_name: queryservice
   #   # We remove the 'ports' section because Nginx will handle external traffic.
   #   # ports:
   #   #   - "40000:40000"
@@ -116,9 +116,9 @@ services:
   #   networks:
   #     - npon-v2-backend-net
   #   volumes:
-  #     - ./keys/generalservice:/home/app/.aspnet/DataProtection-Keys
+  #     - ./keys/queryservice:/home/app/.aspnet/DataProtection-Keys
   #   deploy:
-  #     replicas: 3 # Scale generalservice to n.. instances
+  #     replicas: 3 # Scale queryservice to n.. instances
 
   # nginx-proxy:
   #   image: nginx:alpine
@@ -130,9 +130,9 @@ services:
   #   networks:
   #     - npon-v2-backend-net
   #   depends_on:
-  #     - generalservice
+  #     - queryservice
   
-  #####endregion General Service
+  #####endregion Query Service
 
 
 networks:

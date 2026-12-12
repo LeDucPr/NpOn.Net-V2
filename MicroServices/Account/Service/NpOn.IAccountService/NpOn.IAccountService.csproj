@@ -8,9 +8,9 @@
     </PropertyGroup>
     
     <ItemGroup>
-        <PackageReference Include="Grpc.Net.ClientFactory"/>
-        <PackageReference Include="NpOn.CommonGrpcCall" />
-        <PackageReference Include="System.ServiceModel.Primitives"/>
+        <PackageReference Include="Grpc.Net.ClientFactory" />
+        <PackageReference Include="NpOn.Grpc" />
+        <PackageReference Include="System.ServiceModel.Primitives" />
     </ItemGroup>
     
     <ItemGroup>

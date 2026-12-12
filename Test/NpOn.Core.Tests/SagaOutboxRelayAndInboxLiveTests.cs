@@ -304,8 +304,8 @@ public sealed class SagaOutboxRelayAndInboxLiveTests(ITestOutputHelper output)
             bool allowDlqPublish = false;
 
             using var relay = new SagaOutboxRelayWorker(
-                factory,
-                rabbitMqConnection: null,
+                new PostgresSagaOutboxStore(factory),
+                transport: null,
                 new SagaOutboxRelayOptions
                 {
                     BatchSize = 50,
@@ -436,9 +436,10 @@ public sealed class SagaOutboxRelayAndInboxLiveTests(ITestOutputHelper output)
                     unroutableId = Convert.ToInt64(await cmd.ExecuteScalarAsync());
                 }
 
+                using var transport = new RabbitMqSagaOutboxTransport(rmqConn);
                 using var liveRelay = new SagaOutboxRelayWorker(
-                    factory,
-                    rmqConn,
+                    new PostgresSagaOutboxStore(factory),
+                    transport,
                     new SagaOutboxRelayOptions
                     {
                         ExchangeName = unroutableEx,
@@ -618,7 +619,7 @@ public sealed class SagaOutboxRelayAndInboxLiveTests(ITestOutputHelper output)
             }
 
             // 4. Flush 9 audit records via NpgsqlBinaryImporter (JSONB)
-            using var flushWorker = new SagaAuditFlushWorker(auditChannel, factory);
+            using var flushWorker = new SagaAuditFlushWorker(auditChannel, [new PostgresSagaAuditSink(factory)]);
             var flushRes = await flushWorker.FlushPendingWithResultAsync();
             Assert.True(flushRes.Status);
             Assert.Equal(9, flushRes.FlushedCount);
@@ -670,7 +671,7 @@ public sealed class SagaOutboxRelayAndInboxLiveTests(ITestOutputHelper output)
             Task.FromResult(StoredLogin);
     }
 
-    private sealed class NoOpPermService : IAccountPermissionService
+    private sealed class NoOpPermService : IAccountPermissionInternalService
     {
         public Task<CommonResponse<AccountPermissionExceptionRModel[]?>> AccountPermissionExceptionQuickGetByAccountId(
             AccountPermissionExceptionGetByAccountIdQuery exceptionGetByAccountIdQuery) => throw new NotImplementedException();
@@ -801,8 +802,8 @@ public sealed class SagaOutboxRelayAndInboxLiveTests(ITestOutputHelper output)
                     JsonMode.ToJson(evt)));
 
             using var relay = new SagaOutboxRelayWorker(
-                factory,
-                rabbitMqConnection: null,
+                new PostgresSagaOutboxStore(factory),
+                transport: null,
                 new SagaOutboxRelayOptions { BatchSize = 20 },
                 NullLogger<SagaOutboxRelayWorker>.Instance,
                 publishOverride: async (rec, ct) =>

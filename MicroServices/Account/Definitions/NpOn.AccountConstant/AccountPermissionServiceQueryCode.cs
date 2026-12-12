@@ -12,4 +12,10 @@ public static class AccountPermissionServiceQueryCode
 
     public const string AccountPermissionControllerGetByCodes = 
         "account_permission_controller_get_by_codes";
+
+    public const string AccountPermissionExceptionDeleteOrphaned =
+        "account_permission_exception_delete_orphaned";
+
+    public const string AccountPermissionExceptionsReconcile =
+        "account_permission_exception_reconcile";
 }

@@ -11,12 +11,11 @@
     <PackageVersion Include="DuckDB.NET.Data.Full" Version="1.5.6.1" />
     <PackageVersion Include="Elastic.Clients.Elasticsearch" Version="9.2.2" />
     <PackageVersion Include="FluentValidation" Version="12.1.0" />
-    <PackageVersion Include="Google.Protobuf" Version="3.27.0" />
     <PackageVersion Include="Grpc.AspNetCore" Version="2.64.0" />
+    <PackageVersion Include="Grpc.AspNetCore.Server" Version="2.64.0" />
     <PackageVersion Include="Grpc.Core.Api" Version="2.71.0" />
     <PackageVersion Include="Grpc.Net.Client" Version="2.71.0" />
     <PackageVersion Include="Grpc.Net.ClientFactory" Version="2.71.0" />
-    <PackageVersion Include="Grpc.Tools" Version="2.64.0" />
     <PackageVersion Include="JetBrains.Annotations" Version="2025.2.2" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.0-rc.2.25502.107" />
@@ -26,6 +25,7 @@
     <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.3" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.3" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.Extensions.ObjectPool" Version="10.0.0" />
     <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.14.0" />
@@ -51,7 +51,6 @@
     <PackageVersion Include="protobuf-net.Grpc.ClientFactory" Version="1.1.1" />
     <PackageVersion Include="protobuf-net.Grpc.Reflection" Version="1.2.2" />
     <PackageVersion Include="RabbitMQ.Client" Version="7.1.2" />
-    <PackageVersion Include="Riok.Mapperly" Version="4.1.1" />
     <PackageVersion Include="Serilog" Version="4.3.0" />
     <PackageVersion Include="Serilog.AspNetCore" Version="9.0.0" />
     <PackageVersion Include="Serilog.Sinks.Console" Version="6.0.0" />
@@ -65,84 +64,61 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
 
     <!-- Internal NpOn Common & Contract NuGet Libraries (packed into artifacts/packages via build-common.ps1) -->
-    <PackageVersion Include="NpOn.AddGrpcAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CassandraAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ClickHouseAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ElasticSearchAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.KafkaAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MssqlAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MySqlAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Neo4JAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.PostgresAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.RabbitMqAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.RedisAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.TokenValidatorExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.TrackerLogAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.YugaByteAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ZeroMqAppExtUse" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonApplication" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonHttpApplication" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.BaseDbFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonBaseDomain" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonDb" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonEnums" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonGrpcCall" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonGrpcContract" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonHeaderConfig" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonInternalCache" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonMode" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CommonScope" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.HandleFlow" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ICommonDb" Version="$(NpOnPackageVersion)" />
+    <!-- Group 1: Core & Mapping -->
+    <PackageVersion Include="NpOn.Core" Version="$(NpOnPackageVersion)" />
+
+    <!-- Group 2: Unified Data (UDAL) -->
+    <PackageVersion Include="NpOn.Data.Abstractions" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data" Version="$(NpOnPackageVersion)" />
+
+    <!-- Group 3: Data Providers -->
+    <PackageVersion Include="NpOn.Data.Cassandra" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.ClickHouse" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.DuckDb" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.ElasticSearch" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.MinIo" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.MongoDb" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.Mssql" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.MySql" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.Neo4j" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.Postgres" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.Redis" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.Sqlite" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Data.YugaByte" Version="$(NpOnPackageVersion)" />
+
+    <!-- Group 4: Messaging & IoT -->
+    <PackageVersion Include="NpOn.Messaging.Abstractions" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Messaging.Kafka" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Messaging.Mqtt" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Messaging.Nats" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Messaging.RabbitMq" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Messaging.ZeroMq" Version="$(NpOnPackageVersion)" />
+
+    <!-- Group 5: Saga & Audit -->
     <PackageVersion Include="NpOn.Saga" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CassandraFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ClickHouseFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.DuckDbFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ElasticSearchFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.GenericDbFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MongoDbFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MssqlFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MySqlFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Neo4JFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.PostgresFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.RedisFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.YugaByteFactory" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.CassandraExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ClickHouseExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ElasticSearchExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.KafkaExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MongoDbExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MssqlExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MySqlExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Neo4JExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.PostgresExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.RabbitMqExtMs" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.RedisExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.YugaByteExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.ZeroMqExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MinIoExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.SqliteExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.DuckDbExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.MqttExtCm" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.NatsExtCm" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Saga.ClickHouse" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Saga.Postgres" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Saga.RabbitMq" Version="$(NpOnPackageVersion)" />
+
+    <!-- Group 6: Hosting / gRPC / Platform -->
+    <PackageVersion Include="NpOn.Grpc" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Hosting.AspNetCore" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Observability.Tracker" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.Security.Jwt" Version="$(NpOnPackageVersion)" />
+
+    <!-- Shared MicroService Contracts (Pure Code-First protobuf-net.Grpc) -->
     <PackageVersion Include="NpOn.AccountEnum" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.ShareAccountConstant" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.AccountServiceCommand" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.AccountServiceReadModel" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Account.Proto" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.IAccountService" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.GeneralServiceCommand" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.GeneralServiceReadModel" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.General.Proto" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.IGeneralService" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Migration.Proto" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.IMigrationService" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Sso.Proto" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.QueryServiceCommand" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.QueryServiceReadModel" Version="$(NpOnPackageVersion)" />
+    <PackageVersion Include="NpOn.IQueryService" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.TrackerEnum" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.TrackerConstant" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.TrackerServiceCommand" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.TrackerServiceReadModel" Version="$(NpOnPackageVersion)" />
-    <PackageVersion Include="NpOn.Tracker.Proto" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.ITrackerService" Version="$(NpOnPackageVersion)" />
     <PackageVersion Include="NpOn.Tracker2WayService" Version="$(NpOnPackageVersion)" />
   </ItemGroup>

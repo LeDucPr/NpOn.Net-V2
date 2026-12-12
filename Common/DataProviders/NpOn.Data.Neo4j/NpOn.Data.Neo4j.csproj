@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Data.Neo4j</PackageId>
+        <AssemblyName>NpOn.Data.Neo4j</AssemblyName>
+        <RootNamespace>NpOn.Data.Neo4j</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- Neo4j .NET Driver - openCypher compatible, also works with Memgraph -->
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+        <PackageReference Include="Neo4j.Driver" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data.Abstractions\NpOn.Data.Abstractions.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data\NpOn.Data.csproj" />
+    </ItemGroup>
+
+</Project>

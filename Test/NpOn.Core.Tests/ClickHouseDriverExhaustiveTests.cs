@@ -29,7 +29,7 @@ public class ClickHousePayloadDto
     public List<string> Labels { get; set; } = new();
 }
 
-public class ClickHouseAllTypesRModel : NpOnBaseGrpcObject
+public sealed record ClickHouseAllTypesRModel : NpOnBaseGrpcObject
 {
     public sbyte ColInt8 { get; set; }
     public short ColInt16 { get; set; }

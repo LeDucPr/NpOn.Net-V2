@@ -53,7 +53,7 @@ data:
           - targets:
               - 'sso-controller.npon-v2.svc.cluster.local:9901'
               - 'account-service.npon-v2.svc.cluster.local:9901'
-              - 'general-service.npon-v2.svc.cluster.local:9901'
+              - 'query-service.npon-v2.svc.cluster.local:9901'
               - 'tracker-service.npon-v2.svc.cluster.local:9901'
   alertmanager.yml: |
     global:

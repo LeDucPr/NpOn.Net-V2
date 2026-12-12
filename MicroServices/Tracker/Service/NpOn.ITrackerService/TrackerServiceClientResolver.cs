@@ -1,4 +1,6 @@
+using Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using NpOn.CommonGrpcCall;
 
 namespace MicroServices.Tracker.Service.NpOn.ITrackerService;
@@ -9,6 +11,7 @@ public class TrackerServiceClientResolver : SharedGrpcClientResolver
         (services, url) =>
         {
             services.RegisterGrpcClientLoadBalancing<ITrackerLogService>(url);
+            services.TryAddTransient<ITrackerLogBatchShipper, TrackerGrpcLogBatchShipper>();
             return Task.CompletedTask;
         };
 }

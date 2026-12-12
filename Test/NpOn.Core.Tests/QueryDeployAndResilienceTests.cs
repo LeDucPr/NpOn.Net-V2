@@ -32,6 +32,7 @@ using Common.Infrastructures.NpOn.RedisExtCm.Connections;
 using Common.Infrastructures.NpOn.RedisExtCm.Results;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.TwoWay;
 using Grpc.Core;
+using Common.Extensions.NpOn.ICommonDb.DbResults.Grpc;
 using Grpc.Core.Interceptors;
 using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries;
@@ -39,13 +40,13 @@ using MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
 using MicroServices.Account.Service.NpOn.AccountService.Services;
 using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter;
-using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.GeneralProtoClient;
+using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.QueryProtoClient;
 using MicroServices.Account.StorageAdapter.NpOn.IAccountStorageAdapter;
-using MicroServices.General.Contract.NpOn.GeneralServiceCommand.Commands;
-using MicroServices.General.Contract.NpOn.GeneralServiceCommand.Queries;
-using MicroServices.General.Contract.NpOn.GeneralServiceReadModel.ReadModels;
-using MicroServices.General.Service.NpOn.GeneralService.Mappers;
-using MicroServices.General.Service.NpOn.GeneralService.Services;
+using MicroServices.Query.Contract.NpOn.QueryServiceCommand.Commands;
+using MicroServices.Query.Contract.NpOn.QueryServiceCommand.Queries;
+using MicroServices.Query.Contract.NpOn.QueryServiceReadModel.ReadModels;
+using MicroServices.Query.Service.NpOn.IQueryService;
+using MicroServices.Query.Service.NpOn.QueryService.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -55,7 +56,6 @@ using NpgsqlTypes;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using StackExchange.Redis;
-using ProtoGeneral = NpOn.Protos.General.V1;
 
 namespace NpOn.Core.Tests;
 
@@ -67,7 +67,7 @@ public class QueryDeployAndResilienceTests
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["IsUseCachingExecutionGeneralService"] = "true"
+                ["IsUseCachingExecutionQueryService"] = "true"
             })
             .Build()
             .InitConfigs(typeof(EApplicationConfiguration));
@@ -79,7 +79,7 @@ public class QueryDeployAndResilienceTests
         EnsureCachingEnabledConfig();
 
         var cache = new WrapperCacheStore<string, List<TblFldRModel>>();
-        var pg = new FakeGeneralPostgresFactory();
+        var pg = new FakeQueryPostgresFactory();
         var tblId = IndexerMode.CreateGuid();
         pg.SeedQuery(
             tblId,
@@ -91,8 +91,8 @@ public class QueryDeployAndResilienceTests
 
         var service = new FldMasterService(cache, pg, NullLogger<CommonService>.Instance);
 
-        var first = await service.GetExecCommand(new TblFldExecutionCommand("q_user_by_id"));
-        var second = await service.GetExecCommand(new TblFldExecutionCommand { Code = "q_user_by_id" });
+        var first = await service.GetExecCommand(new TblFldExecutionCommand("q_user_by_id", EDb.Postgres));
+        var second = await service.GetExecCommand(new TblFldExecutionCommand { Code = "q_user_by_id", DbType = EDb.Postgres });
 
         Assert.True(first.Status);
         Assert.NotNull(first.Data);
@@ -100,7 +100,7 @@ public class QueryDeployAndResilienceTests
         Assert.NotNull(second.Data);
         Assert.Equal("SELECT * FROM users WHERE id = @id", second.Data.CommandText);
         Assert.Equal(1, pg.SelectCount);
-        Assert.True(cache.TryGetValue("code:q_user_by_id", out var cachedRows));
+        Assert.True(cache.TryGetValue($"code:q_user_by_id:db:{(int)EDb.Postgres}", out var cachedRows));
         Assert.NotNull(cachedRows);
         Assert.Single(cachedRows);
     }
@@ -115,9 +115,9 @@ public class QueryDeployAndResilienceTests
         {
             new() { TblMaterId = Guid.NewGuid(), TblMaterCode = "untouched_query", Query = "SELECT 1", ExecType = EExecType.Query, DataBaseType = EDb.Postgres }
         };
-        cache.AddOrUpdate("code:untouched_query", untouchedEntry, TimeSpan.FromMinutes(10));
+        cache.AddOrUpdate($"code:untouched_query:db:{(int)EDb.Postgres}", untouchedEntry, TimeSpan.FromMinutes(10));
 
-        var pg = new FakeGeneralPostgresFactory();
+        var pg = new FakeQueryPostgresFactory();
         var broadcaster = new SpyRedisBroadcastFactoryWrapper();
         var service = new FldMasterService(cache, pg, NullLogger<CommonService>.Instance, broadcaster);
 
@@ -163,16 +163,18 @@ public class QueryDeployAndResilienceTests
         Assert.Equal(1, pg.TransactionCount);
 
         // Cache was updated via AddOrUpdate without Clear(): untouched key remains intact.
-        Assert.True(cache.TryGetValue("code:untouched_query", out _));
-        Assert.True(cache.TryGetValue("code:query_alpha", out var alphaRows));
+        Assert.True(cache.TryGetValue($"code:untouched_query:db:{(int)EDb.Postgres}", out _));
+        Assert.True(cache.TryGetValue($"code:query_alpha:db:{(int)EDb.Postgres}", out var alphaRows));
         Assert.NotNull(alphaRows);
         Assert.Equal("SELECT * FROM alpha WHERE a = @a", alphaRows[0].Query);
 
         Assert.Single(broadcaster.PublishedMessages);
-        var published = Assert.IsType<RedisBroadcastMessage<GeneralQuerySyncBroadcastMessage>>(broadcaster.PublishedMessages[0]);
-        Assert.Equal(GeneralQuerySyncBroadcastConstant.GeneralQuerySyncChannel, published.Channel);
+        var published = Assert.IsType<RedisBroadcastMessage<QuerySyncBroadcastMessage>>(broadcaster.PublishedMessages[0]);
+        Assert.Equal(QuerySyncBroadcastConstant.QuerySyncChannel, published.Channel);
         Assert.NotNull(published.Value);
         Assert.Equal(["query_alpha", "query_beta"], published.Value.Codes!);
+        Assert.NotNull(published.Value.Items);
+        Assert.Equal(2, published.Value.Items!.Length);
     }
 
     [Fact]
@@ -181,7 +183,7 @@ public class QueryDeployAndResilienceTests
         EnsureCachingEnabledConfig();
 
         var cache = new WrapperCacheStore<string, List<TblFldRModel>>();
-        var pg = new FakeGeneralPostgresFactory();
+        var pg = new FakeQueryPostgresFactory();
         var tblId = IndexerMode.CreateGuid();
         pg.SeedQuery(
             tblId,
@@ -194,7 +196,7 @@ public class QueryDeployAndResilienceTests
         var broadcaster = new SpyRedisBroadcastFactoryWrapper();
         var service = new FldMasterService(cache, pg, NullLogger<CommonService>.Instance, broadcaster);
 
-        var warm = await service.GetExecCommand(new TblFldExecutionCommand("hot_query"));
+        var warm = await service.GetExecCommand(new TblFldExecutionCommand("hot_query", EDb.Postgres));
         Assert.True(warm.Status);
 
         using var cts = new CancellationTokenSource();
@@ -205,7 +207,7 @@ public class QueryDeployAndResilienceTests
         {
             while (!cts.IsCancellationRequested)
             {
-                var r = await service.GetExecCommand(new TblFldExecutionCommand("hot_query"));
+                var r = await service.GetExecCommand(new TblFldExecutionCommand("hot_query", EDb.Postgres));
                 if (!r.Status || r.Data == null)
                 {
                     errors.Enqueue("Reader observed failed status or null CommandRModel");
@@ -271,12 +273,12 @@ public class QueryDeployAndResilienceTests
         EnsureCachingEnabledConfig();
 
         var cache = new WrapperCacheStore<string, List<TblFldRModel>>();
-        cache.AddOrUpdate("code:stable_q",
+        cache.AddOrUpdate($"code:stable_q:db:{(int)EDb.Postgres}",
         [
             new TblFldRModel { TblMaterCode = "stable_q", Query = "SELECT 1", ExecType = EExecType.Query, DataBaseType = EDb.Postgres }
         ], TimeSpan.FromMinutes(10));
 
-        var pg = new FakeGeneralPostgresFactory { FailNextTransaction = true };
+        var pg = new FakeQueryPostgresFactory { FailNextTransaction = true };
         var broadcaster = new SpyRedisBroadcastFactoryWrapper();
         var service = new FldMasterService(cache, pg, NullLogger<CommonService>.Instance, broadcaster);
 
@@ -296,31 +298,32 @@ public class QueryDeployAndResilienceTests
 
         Assert.False(res.Status);
         Assert.Empty(broadcaster.PublishedMessages);
-        Assert.True(cache.TryGetValue("code:stable_q", out var existing));
+        Assert.True(cache.TryGetValue($"code:stable_q:db:{(int)EDb.Postgres}", out var existing));
         Assert.Equal("SELECT 1", existing![0].Query);
     }
 
     [Fact]
-    public async Task Q05_GeneralProtoCommandClient_L1Cache_ClonesExecuteCommand_PreventsConcurrentParamOverwrite()
+    public async Task Q05_QueryProtoCommandClient_L1Cache_ClonesExecuteCommand_PreventsConcurrentParamOverwrite()
     {
-        var l1Cache = new GeneralCommandL1Cache();
-        var fakeGrpc = new FakeFldMasterProtoClient();
-        fakeGrpc.Specs["acc_by_id"] = new ProtoGeneral.CommandRModel
+        var l1Cache = new QueryCommandL1Cache();
+        var fakeGrpc = new FakeFldMasterService();
+        fakeGrpc.Specs[("acc_by_id", EDb.Postgres)] = new CommandRModel
         {
             CommandText = "SELECT * FROM acc_srv_account WHERE id = @account_id",
-            ExecType = (int)EExecType.Query,
-            DatabaseType = (int)EDb.Postgres,
+            ExecType = EExecType.Query,
+            DatabaseType = EDb.Postgres,
+            DeserializeParamType = typeof(NpgsqlDbType),
             Parameters =
-            {
-                new ProtoGeneral.NpOnDbCommandParamRModel { ParamName = "account_id", ParamType = (int)NpgsqlDbType.Varchar }
-            }
+            [
+                new NpOnDbCommandParam<NpgsqlDbType>("account_id", null, NpgsqlDbType.Varchar)
+            ]
         };
 
-        var client = new GeneralProtoCommandClient(fakeGrpc, l1Cache);
+        var client = new QueryProtoCommandClient(fakeGrpc, l1Cache);
 
         var commands = await Task.WhenAll(Enumerable.Range(0, 25).Select(async i =>
         {
-            var cmd = await client.GetExecCommandAsync("acc_by_id");
+            var cmd = await client.GetExecCommandAsync("acc_by_id", EDb.Postgres);
             Assert.NotNull(cmd);
             cmd.AddParameterValue("account_id", $"user-{i}");
             return (Index: i, Command: cmd);
@@ -335,39 +338,41 @@ public class QueryDeployAndResilienceTests
     }
 
     [Fact]
-    public async Task Q06_GeneralProtoCommandClient_RefreshCodesAsync_FetchThenSwap_PreservesOldOnRpcError()
+    public async Task Q06_QueryProtoCommandClient_RefreshCodesAsync_FetchThenSwap_PreservesOldOnRpcError()
     {
-        var l1Cache = new GeneralCommandL1Cache();
-        var fakeGrpc = new FakeFldMasterProtoClient();
-        fakeGrpc.Specs["q_live"] = new ProtoGeneral.CommandRModel
+        var l1Cache = new QueryCommandL1Cache();
+        var fakeGrpc = new FakeFldMasterService();
+        fakeGrpc.Specs[("q_live", EDb.Postgres)] = new CommandRModel
         {
             CommandText = "SELECT 'v1'",
-            ExecType = (int)EExecType.Query,
-            DatabaseType = (int)EDb.Postgres
+            ExecType = EExecType.Query,
+            DatabaseType = EDb.Postgres,
+            DeserializeParamType = typeof(NpgsqlDbType)
         };
 
-        var client = new GeneralProtoCommandClient(fakeGrpc, l1Cache);
-        var initial = await client.GetExecCommandAsync("q_live");
+        var client = new QueryProtoCommandClient(fakeGrpc, l1Cache);
+        var initial = await client.GetExecCommandAsync("q_live", EDb.Postgres);
         Assert.Equal("SELECT 'v1'", initial!.CommandText);
 
-        // Simulate GeneralService transient failure during refresh -> old cached entry stays intact.
+        // Simulate QueryService transient failure during refresh -> old cached entry stays intact.
         fakeGrpc.ThrowOnCall = true;
-        int failedRefresh = await client.RefreshCodesAsync(["q_live"]);
+        int failedRefresh = await client.RefreshCodesAsync([new QuerySyncItem("q_live", EDb.Postgres)]);
         Assert.Equal(0, failedRefresh);
-        var stillValid = await client.GetExecCommandAsync("q_live");
+        var stillValid = await client.GetExecCommandAsync("q_live", EDb.Postgres);
         Assert.Equal("SELECT 'v1'", stillValid!.CommandText);
 
-        // GeneralService back up with v2 -> atomic fetch-then-swap updates L1 cleanly.
+        // QueryService back up with v2 -> atomic fetch-then-swap updates L1 cleanly.
         fakeGrpc.ThrowOnCall = false;
-        fakeGrpc.Specs["q_live"] = new ProtoGeneral.CommandRModel
+        fakeGrpc.Specs[("q_live", EDb.Postgres)] = new CommandRModel
         {
             CommandText = "SELECT 'v2'",
-            ExecType = (int)EExecType.Query,
-            DatabaseType = (int)EDb.Postgres
+            ExecType = EExecType.Query,
+            DatabaseType = EDb.Postgres,
+            DeserializeParamType = typeof(NpgsqlDbType)
         };
-        int refreshed = await client.RefreshCodesAsync(["q_live"]);
+        int refreshed = await client.RefreshCodesAsync([new QuerySyncItem("q_live", EDb.Postgres)]);
         Assert.Equal(1, refreshed);
-        var updated = await client.GetExecCommandAsync("q_live");
+        var updated = await client.GetExecCommandAsync("q_live", EDb.Postgres);
         Assert.Equal("SELECT 'v2'", updated!.CommandText);
     }
 
@@ -375,7 +380,7 @@ public class QueryDeployAndResilienceTests
     public async Task Q07_AccountPermissionStorageAdapter_DeleteOldVersion_FallsBackToTypedUuidSql()
     {
         var pg = new RecordingPostgresFactory();
-        var cmdClient = new FakeGeneralCommandClient(returnNull: true);
+        var cmdClient = new FakeQueryCommandClient(returnNull: true);
         var adapter = new AccountPermissionStorageAdapter(pg, cmdClient);
 
         string versionId = IndexerMode.CreateGuid().ToString();
@@ -397,10 +402,10 @@ public class QueryDeployAndResilienceTests
         Assert.True(built);
         Assert.Null(err);
 
-        var res = await wrapper.PublishAsync(new RedisBroadcastMessage<GeneralQuerySyncBroadcastMessage>
+        var res = await wrapper.PublishAsync(new RedisBroadcastMessage<QuerySyncBroadcastMessage>
         {
-            Channel = GeneralQuerySyncBroadcastConstant.GeneralQuerySyncChannel,
-            Value = new GeneralQuerySyncBroadcastMessage { Codes = ["q1"], DeployVersion = "d1" }
+            Channel = QuerySyncBroadcastConstant.QuerySyncChannel,
+            Value = new QuerySyncBroadcastMessage { Codes = ["q1"], DeployVersion = "d1" }
         });
 
         Assert.NotNull(res);
@@ -487,7 +492,7 @@ public class QueryDeployAndResilienceTests
     }
 
     [Fact]
-    public void Q08_FldMasterProtoMapper_ToProtoCommandSpec_PreservesTypedEnumParamType()
+    public void Q08_QueryProtoCommandClient_CloneExecuteCommand_PreservesTypedEnumParamType()
     {
         var payload = ProtoBufMode.ProtoBufSerialize(new NpOnDbCommandParamGrpcList
         {
@@ -519,17 +524,13 @@ public class QueryDeployAndResilienceTests
         var directTypedParam = new NpOnDbCommandParam<NpgsqlDbType>("id", Guid.Empty, NpgsqlDbType.Uuid);
         Assert.Equal(NpgsqlDbType.Uuid, ((NpOnDbCommandParam)directTypedParam).ParamType);
 
-        var protoSpec = FldMasterProtoMapper.ToProtoCommandSpec(source);
-        Assert.Equal(2, protoSpec.Parameters.Count);
-        Assert.True(protoSpec.Parameters[0].HasParamType);
-        Assert.Equal((int)NpgsqlDbType.Uuid, protoSpec.Parameters[0].ParamType);
-        Assert.True(protoSpec.Parameters[1].HasParamType);
-        Assert.Equal((int)NpgsqlDbType.Integer, protoSpec.Parameters[1].ParamType);
-
-        var cloned = GeneralProtoCommandClient.CloneExecuteCommand(protoSpec);
+        var cloned = QueryProtoCommandClient.CloneExecuteCommand(source);
         Assert.NotNull(cloned.Parameters);
+        Assert.Equal(2, cloned.Parameters.Length);
         var clonedIdParam = Assert.IsAssignableFrom<INpOnDbCommandParam<NpgsqlDbType>>(cloned.Parameters[0]);
         Assert.Equal(NpgsqlDbType.Uuid, clonedIdParam.ParamType);
+        var clonedStatusParam = Assert.IsAssignableFrom<INpOnDbCommandParam<NpgsqlDbType>>(cloned.Parameters[1]);
+        Assert.Equal(NpgsqlDbType.Integer, clonedStatusParam.ParamType);
     }
 
     [Fact]
@@ -802,10 +803,109 @@ public class QueryDeployAndResilienceTests
         Assert.Equal(1, channel2State.ConsumeCallCount);
     }
 
+    [Fact]
+    public async Task Q10_FldMasterService_StrictCompositeKeyLookup_ReturnsExactEngineAndRejectsUnknownOrMissingWithZeroFallback()
+    {
+        EnsureCachingEnabledConfig();
+
+        var cache = new WrapperCacheStore<string, List<TblFldRModel>>();
+        var pg = new FakeQueryPostgresFactory();
+        pg.SeedQuery(
+            IndexerMode.CreateGuid(),
+            "account_get_by_id",
+            "SELECT * FROM public.acc_srv_account WHERE id = @id;",
+            EExecType.Query,
+            EDb.Postgres,
+            [("id", (int)NpgsqlDbType.Uuid, "NpgsqlDbType.Uuid", 0)]);
+        pg.SeedQuery(
+            IndexerMode.CreateGuid(),
+            "account_get_by_id",
+            "SELECT * FROM acc_srv_account WHERE id = @id;",
+            EExecType.Query,
+            EDb.MySql,
+            [("id", 253, "MySqlDbType.VarChar", 0)]);
+
+        var service = new FldMasterService(cache, pg, NullLogger<CommonService>.Instance);
+
+        // 1. Exact (Code, EDb.Postgres) returns Postgres query
+        var pgRes = await service.GetExecCommand(new TblFldExecutionCommand("account_get_by_id", EDb.Postgres));
+        Assert.True(pgRes.Status);
+        Assert.NotNull(pgRes.Data);
+        Assert.Equal(EDb.Postgres, pgRes.Data!.DatabaseType);
+        Assert.Equal("SELECT * FROM public.acc_srv_account WHERE id = @id;", pgRes.Data.CommandText);
+
+        // 2. Exact (Code, EDb.MySql) returns MySql query (no Postgres collision)
+        var myRes = await service.GetExecCommand(new TblFldExecutionCommand("account_get_by_id", EDb.MySql));
+        Assert.True(myRes.Status);
+        Assert.NotNull(myRes.Data);
+        Assert.Equal(EDb.MySql, myRes.Data!.DatabaseType);
+        Assert.Equal("SELECT * FROM acc_srv_account WHERE id = @id;", myRes.Data.CommandText);
+
+        // 3. EDb.Unknown or null DbType is strictly rejected
+        var unknownRes = await service.GetExecCommand(new TblFldExecutionCommand("account_get_by_id", EDb.Unknown));
+        Assert.False(unknownRes.Status);
+        Assert.Null(unknownRes.Data);
+        Assert.Contains(unknownRes.ErrorMessages, m => m.Contains("Unknown", StringComparison.OrdinalIgnoreCase));
+
+        var nullDbRes = await service.GetExecCommand(new TblFldExecutionCommand("account_get_by_id"));
+        Assert.False(nullDbRes.Status);
+        Assert.Null(nullDbRes.Data);
+
+        // 4. Missing (Code, EDb.ClickHouse) must fail explicitly (ZERO fallback to Postgres)
+        var missingRes = await service.GetExecCommand(new TblFldExecutionCommand("account_get_by_id", EDb.ClickHouse));
+        Assert.False(missingRes.Status);
+        Assert.Null(missingRes.Data);
+        Assert.Contains(missingRes.ErrorMessages, m => m.Contains("ClickHouse", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Q11_QueryProtoCommandClient_StrictCompositeKeyLookup_RejectsUnknownAndMissingWithoutFallback()
+    {
+        var l1Cache = new QueryCommandL1Cache();
+        var fakeGrpc = new FakeFldMasterService();
+        fakeGrpc.Specs[("account_get_by_id", EDb.Postgres)] = new CommandRModel
+        {
+            CommandText = "SELECT * FROM public.acc_srv_account WHERE id = @id",
+            ExecType = EExecType.Query,
+            DatabaseType = EDb.Postgres,
+            DeserializeParamType = typeof(NpgsqlDbType),
+            AccessMode = EQueryAccessMode.ReadPrimary
+        };
+        fakeGrpc.Specs[("account_get_by_id", EDb.Sqlite)] = new CommandRModel
+        {
+            CommandText = "SELECT * FROM acc_srv_account WHERE id = @id",
+            ExecType = EExecType.Query,
+            DatabaseType = EDb.Sqlite,
+            DeserializeParamType = typeof(object),
+            AccessMode = EQueryAccessMode.ReadPrimary
+        };
+
+        var client = new QueryProtoCommandClient(fakeGrpc, l1Cache);
+
+        var pgResult = await client.GetExecCommandResultAsync("account_get_by_id", EDb.Postgres);
+        Assert.True(pgResult.Status);
+        Assert.Equal("SELECT * FROM public.acc_srv_account WHERE id = @id", pgResult.Data!.CommandText);
+
+        var sqliteResult = await client.GetExecCommandResultAsync("account_get_by_id", EDb.Sqlite);
+        Assert.True(sqliteResult.Status);
+        Assert.Equal("SELECT * FROM acc_srv_account WHERE id = @id", sqliteResult.Data!.CommandText);
+
+        var unknownResult = await client.GetExecCommandResultAsync("account_get_by_id", EDb.Unknown);
+        Assert.False(unknownResult.Status);
+        Assert.Null(unknownResult.Data);
+        Assert.Contains(unknownResult.ErrorMessages, m => m.Contains("Unknown", StringComparison.OrdinalIgnoreCase));
+
+        var missingResult = await client.GetExecCommandResultAsync("account_get_by_id", EDb.DuckDb);
+        Assert.False(missingResult.Status);
+        Assert.Null(missingResult.Data);
+        Assert.Contains(missingResult.ErrorMessages, m => m.Contains("DuckDb", StringComparison.OrdinalIgnoreCase));
+        Assert.Null(await client.GetExecCommandAsync("account_get_by_id", EDb.DuckDb));
+    }
+
     #region Test Doubles
 
     [ProtoBuf.ProtoContract]
-    private sealed class TestRabbitContent : CommonMessageContent
+    private sealed record TestRabbitContent : CommonMessageContent
     {
         [ProtoBuf.ProtoMember(1)] public string Payload { get; set; } = string.Empty;
     }
@@ -834,9 +934,12 @@ public class QueryDeployAndResilienceTests
         public void Dispose() { }
     }
 
-    private sealed class FakeGeneralCommandClient(bool returnNull) : IGeneralCommandClient
+    private sealed class FakeQueryCommandClient(bool returnNull) : IQueryCommandClient
     {
-        public Task<NpOnDbExecuteCommand?> GetExecCommandAsync(string code, CancellationToken cancellationToken = default) =>
+        public Task<NpOnDbExecuteCommand?> GetExecCommandAsync(
+            string code,
+            EDb dbType,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult<NpOnDbExecuteCommand?>(returnNull ? null : new NpOnDbExecuteCommand
             {
                 CommandText = "SELECT 1",
@@ -844,7 +947,33 @@ public class QueryDeployAndResilienceTests
                 Parameters = []
             });
 
-        public Task<int> RefreshCodesAsync(string[]? codes, bool isFullReload = false, CancellationToken cancellationToken = default) =>
+        public Task<CommonResponse<NpOnDbExecuteCommand?>> GetExecCommandResultAsync(
+            string code,
+            EDb dbType,
+            CancellationToken cancellationToken = default)
+        {
+            var r = new CommonResponse<NpOnDbExecuteCommand?>();
+            if (returnNull)
+            {
+                r.SetFail($"Query '{code}' for '{dbType}' not found.", EErrorCode.NotFound);
+                return Task.FromResult(r);
+            }
+
+            r.Data = new NpOnDbExecuteCommand
+            {
+                CommandText = "SELECT 1",
+                ExecType = EExecType.Query,
+                Parameters = []
+            };
+            r.SetSuccess();
+            return Task.FromResult(r);
+        }
+
+        public Task<int> RefreshCodesAsync(
+            QuerySyncItem[]? items,
+            string[]? legacyCodes = null,
+            bool isFullReload = false,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult(0);
     }
 
@@ -880,14 +1009,14 @@ public class QueryDeployAndResilienceTests
         public IBaseNpOnDbCommand CommandBuilder<T>(IEnumerable<T> domains, ERepositoryAction actionType, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
     }
 
-    private sealed class FakeGeneralPostgresFactory : IPostgresFactoryWrapper
+    private sealed class FakeQueryPostgresFactory : IPostgresFactoryWrapper
     {
-        private readonly Dictionary<string, List<TblFldRModel>> _store = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Code, int DbType), List<TblFldRModel>> _store = new();
         public int SelectCount;
         public int TransactionCount;
         public bool FailNextTransaction { get; set; }
 
-        public string? FactoryOptionCode => "fake-general-pg";
+        public string? FactoryOptionCode => "fake-query-pg";
         public EDb GetDbType() => EDb.Postgres;
 
         public void SeedQuery(
@@ -923,29 +1052,41 @@ public class QueryDeployAndResilienceTests
                         DataBaseType = dbType,
                         FldMasterId = Guid.NewGuid(),
                         FieldName = f.Name,
-                        FieldType = f.Type.HasValue ? (NpgsqlDbType)f.Type.Value : null,
+                        FieldType = f.Type,
                         FieldTypeString = f.TypeString,
                         OrderSort = f.Sort
                     });
                 }
             }
-            _store[code] = list;
+            _store[(code, (int)dbType)] = list;
         }
 
         public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters)
         {
             Interlocked.Increment(ref SelectCount);
             IEnumerable<TblFldRModel> matched = [];
-            var codeParam = parameters.FirstOrDefault(p => p.ParamName == "Code")?.ParamValue?.ToString();
-            var codesCsv = parameters.FirstOrDefault(p => p.ParamName == "codes")?.ParamValue?.ToString();
-            if (!string.IsNullOrEmpty(codeParam) && _store.TryGetValue(codeParam, out var single))
+            var codeParam = parameters.FirstOrDefault(p => string.Equals(p.ParamName, "code", StringComparison.OrdinalIgnoreCase))?.ParamValue?.ToString();
+            object? dbTypeObj = parameters.FirstOrDefault(p => string.Equals(p.ParamName, "db_type", StringComparison.OrdinalIgnoreCase))?.ParamValue;
+            int? dbTypeParam = dbTypeObj is int d ? d : (dbTypeObj != null && int.TryParse(dbTypeObj.ToString(), out int parsedD) ? parsedD : null);
+
+            if (!string.IsNullOrEmpty(codeParam) && dbTypeParam.HasValue && _store.TryGetValue((codeParam, dbTypeParam.Value), out var exact))
             {
-                matched = single;
+                matched = exact;
             }
-            else if (!string.IsNullOrEmpty(codesCsv))
+            else
             {
-                var set = codesCsv.Split(',', StringSplitOptions.RemoveEmptyEntries);
-                matched = set.Where(c => _store.ContainsKey(c)).SelectMany(c => _store[c]);
+                var codesArr = parameters.FirstOrDefault(p => p.ParamName == "codes")?.ParamValue as string[];
+                var dbTypesArr = parameters.FirstOrDefault(p => p.ParamName == "db_types")?.ParamValue as int[];
+                if (codesArr != null && dbTypesArr != null && codesArr.Length == dbTypesArr.Length)
+                {
+                    var list = new List<TblFldRModel>();
+                    for (int i = 0; i < codesArr.Length; i++)
+                    {
+                        if (_store.TryGetValue((codesArr[i], dbTypesArr[i]), out var found))
+                            list.AddRange(found);
+                    }
+                    matched = list;
+                }
             }
 
             var rows = matched.Select(m => (INpOnRowWrapper)new MockRowWrapper(new Dictionary<string, INpOnCell>
@@ -958,12 +1099,21 @@ public class QueryDeployAndResilienceTests
                 ["fld_id"] = new NpOnCell<Guid?>(m.FldMasterId, DbType.Guid, "uuid"),
                 ["order_sort"] = new NpOnCell<int?>(m.OrderSort, DbType.Int32, "int4"),
                 ["field_name"] = new NpOnCell<string?>(m.FieldName, DbType.String, "varchar"),
-                ["field_type"] = new NpOnCell<int?>((int?)m.FieldType, DbType.Int32, "int4"),
+                ["field_type"] = new NpOnCell<int?>(m.FieldType, DbType.Int32, "int4"),
                 ["field_type_string"] = new NpOnCell<string?>(m.FieldTypeString, DbType.String, "varchar")
             })).ToList();
 
             var wrapper = new MockTableWrapper(rows);
             return Task.FromResult<INpOnWrapperResult?>(wrapper);
+        }
+
+        public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
+        {
+            if (dbCommand is INpOnDbCommand sqlCmd)
+                return ExecuteAsync(sqlCmd.CommandText, sqlCmd.Parameters?.ToList() ?? []);
+            var res = new NpOnWrapperResult();
+            res.SetSuccess();
+            return Task.FromResult<INpOnWrapperResult?>(res);
         }
 
         public Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(IEnumerable<IBaseNpOnDbCommand> commands)
@@ -988,40 +1138,55 @@ public class QueryDeployAndResilienceTests
         public Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand) => throw new NotImplementedException();
         public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();
         public Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null) where T : class => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> ExecuteFuncParams(string funcName, List<INpOnDbCommandParam>? parameters) => throw new NotImplementedException();
         public IBaseNpOnDbCommand CommandBuilder<T>(IEnumerable<T> domains, ERepositoryAction actionType, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
     }
 
-    private sealed class FakeFldMasterProtoClient : ProtoGeneral.FldMasterProtoService.FldMasterProtoServiceClient
+    private sealed class FakeFldMasterService : IFldMasterService
     {
-        public Dictionary<string, ProtoGeneral.CommandRModel> Specs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<(string Code, EDb DbType), CommandRModel> Specs { get; } = new();
         public int GetExecCommandCallCount;
         public bool ThrowOnCall { get; set; }
 
-        public override AsyncUnaryCall<ProtoGeneral.CommandRModelResponseProto> GetExecCommandAsync(
-            ProtoGeneral.TblFldExecutionCommand request,
-            Metadata? headers = null,
-            DateTime? deadline = null,
-            CancellationToken cancellationToken = default)
+        public Task<CommonResponse<CommandRModel?>> GetExecCommand(TblFldExecutionCommand request)
         {
             Interlocked.Increment(ref GetExecCommandCallCount);
             if (ThrowOnCall)
             {
-                return new AsyncUnaryCall<ProtoGeneral.CommandRModelResponseProto>(
-                    Task.FromException<ProtoGeneral.CommandRModelResponseProto>(new RpcException(new Status(StatusCode.Unavailable, "Simulated outage"))),
-                    Task.FromResult(new Metadata()), () => Status.DefaultCancelled, () => [], () => { });
+                return Task.FromException<CommonResponse<CommandRModel?>>(
+                    new RpcException(new Status(StatusCode.Unavailable, "Simulated outage")));
             }
 
-            var reply = Specs.TryGetValue(request.Code, out var spec)
-                ? new ProtoGeneral.CommandRModelResponseProto { Status = true, Data = spec }
-                : new ProtoGeneral.CommandRModelResponseProto { Status = false };
+            var reply = new CommonResponse<CommandRModel?>();
+            if (!request.DbType.HasValue || request.DbType.Value == EDb.Unknown)
+            {
+                reply.SetFail(
+                    $"DbType (EDb) must be explicitly specified and cannot be Unknown (0) for query '{request.Code}'.",
+                    EErrorCode.NullRequestExceptions);
+                return Task.FromResult(reply);
+            }
 
-            return new AsyncUnaryCall<ProtoGeneral.CommandRModelResponseProto>(
-                Task.FromResult(reply), Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
+            if (!string.IsNullOrEmpty(request.Code) && Specs.TryGetValue((request.Code, request.DbType.Value), out var spec))
+            {
+                reply.Data = spec;
+                reply.SetSuccess();
+            }
+            else
+            {
+                reply.SetFail(
+                    $"Query '{request.Code}' for database '{request.DbType.Value}' not found in tblmaster.",
+                    EErrorCode.NotFound);
+            }
+
+            return Task.FromResult(reply);
         }
+
+        public Task<CommonResponse> ExecuteDomainAction(DomainActionCommand command) => throw new NotImplementedException();
+        public Task<CommonResponse<List<TblFldRModel>>> GetExecution(TblFldExecutionCommand executionCommand) => throw new NotImplementedException();
+        public Task<CommonResponse<INpOnGrpcObject>> Execute(TblFldExecutionCommand executionCommand) => throw new NotImplementedException();
+        public Task<CommonResponse<BulkSyncQueriesRModel?>> BulkSyncQueries(BulkSyncQueriesCommand command) => throw new NotImplementedException();
     }
 
     private sealed class TransientTestDriver : INpOnDbDriver

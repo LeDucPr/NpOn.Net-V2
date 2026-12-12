@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries;
 
+/// <summary>
+/// Query to authenticate an account and issue an access/refresh token pair.
+/// </summary>
 [ProtoContract]
-public class AccountLoginQuery : BaseAccountCommand
+public sealed record AccountLoginQuery : BaseAccountCommand
 {
     [ProtoMember(1)] public string? Email { get; set; }
     [ProtoMember(2)] public string? PhoneNumber { get; set; }
@@ -22,8 +25,11 @@ public class AccountLoginQuery : BaseAccountCommand
     [ProtoMember(12)] public bool IsEnableMultiDevice { get; set; } = false;
 }
 
+/// <summary>
+/// Query to rotate an active session using a refresh token.
+/// </summary>
 [ProtoContract]
-public class AccountRefreshTokenQuery : BaseAccountCommand
+public sealed record AccountRefreshTokenQuery : BaseAccountCommand
 {
     [ProtoMember(1)] public required string RefreshToken { get; set; }
     [ProtoMember(2)] public string? DeviceInfo { get; set; }
@@ -32,20 +38,29 @@ public class AccountRefreshTokenQuery : BaseAccountCommand
     [ProtoMember(5)] public required string SessionId { get; set; }
 }
 
+/// <summary>
+/// Query to invalidate an active account session.
+/// </summary>
 [ProtoContract]
 [ProtoInclude(100, typeof(AccountGetLogonInfoBySessionIdQuery))]
-public class AccountLogoutQuery : BaseAccountCommand
+public record AccountLogoutQuery : BaseAccountCommand
 {
     [ProtoMember(1)] public required string SessionId { get; set; }
 }
 
+/// <summary>
+/// Query to retrieve active session metadata by session identifier.
+/// </summary>
 [ProtoContract]
-public class AccountGetLogonInfoBySessionIdQuery : AccountLogoutQuery
+public sealed record AccountGetLogonInfoBySessionIdQuery : AccountLogoutQuery
 {
 }
 
+/// <summary>
+/// Query to validate whether an account holds effective permission for a controller endpoint.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionExceptionCachingCheckValidQuery : BaseAccountCommand
+public sealed record AccountPermissionExceptionCachingCheckValidQuery : BaseAccountCommand
 {
     [ProtoMember(1)] public required string AccountId { get; set; }
     [ProtoMember(2)] public required string ControllerCode { get; set; }

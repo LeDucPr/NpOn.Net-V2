@@ -4,6 +4,9 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel;
 
+/// <summary>
+/// Abstract base record for AccountService ReadModels mapped from gRPC tabular results.
+/// </summary>
 [ProtoContract]
 [ProtoInclude(100, typeof(AccountRModel))]
 [ProtoInclude(200, typeof(AccountLoginRModel))]
@@ -13,7 +16,7 @@ namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel;
 [ProtoInclude(600, typeof(AccountGroupRModel))]
 [ProtoInclude(700, typeof(AccountAddressRModel))]
 [ProtoInclude(800, typeof(AccountMenuRModel))]
-public abstract class BaseAccountRModelFromGrpcTable : NpOnBaseGrpcObject
+public abstract record BaseAccountRModelFromGrpcTable : NpOnBaseGrpcObject
 {
     [ProtoMember(1)] public DateTime? CreatedAt { get; set; }
     [ProtoMember(2)] public DateTime? UpdatedAt { get; set; }

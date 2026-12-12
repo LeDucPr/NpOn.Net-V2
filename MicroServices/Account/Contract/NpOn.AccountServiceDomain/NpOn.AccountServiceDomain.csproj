@@ -8,8 +8,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="NpOn.CommonBaseDomain" />
-        <PackageReference Include="protobuf-net.Core"/>
+        <PackageReference Include="NpOn.Core" />
+        <PackageReference Include="protobuf-net.Core" />
     </ItemGroup>
 
     <ItemGroup>

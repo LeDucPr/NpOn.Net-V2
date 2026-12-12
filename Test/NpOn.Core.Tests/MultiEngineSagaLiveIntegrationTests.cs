@@ -16,8 +16,7 @@ using Common.Extensions.NpOn.Saga.Reconciliation;
 using Common.Infrastructures.DbFactories.NpOn.CassandraFactory;
 using Common.Infrastructures.DbFactories.NpOn.ClickHouseFactory;
 using Common.Infrastructures.DbFactories.NpOn.DuckDbFactory;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
+using Common.Infrastructures.DbFactories.NpOn.SqliteFactory.FactoryResults;
 using Common.Infrastructures.DbFactories.NpOn.MongoDbFactory;
 using Common.Infrastructures.DbFactories.NpOn.MongoDbFactory.FactoryResults;
 using Common.Infrastructures.DbFactories.NpOn.MySqlFactory;
@@ -325,7 +324,7 @@ public sealed class MultiEngineSagaLiveIntegrationTests(ITestOutputHelper output
         output.WriteLine("[MySQL] Conditional FOR UPDATE OCC + BulkMergeAsync (__new alias) passed.");
     }
 
-    private sealed class SqliteReconcileBulkWrapper(GenericDbDriverFactory factory)
+    private sealed class SqliteReconcileBulkWrapper(SqliteDriverFactory factory)
         : BaseDbFactoryWrapper(factory), IBulkCapableFactoryWrapper, ISagaDbAdapter
     {
         public SagaEngineCapabilities SagaCapabilities { get; } = new()
@@ -380,7 +379,7 @@ public sealed class MultiEngineSagaLiveIntegrationTests(ITestOutputHelper output
             where T : Common.Extensions.NpOn.CommonBaseDomain.BaseDomain => throw new NotSupportedException();
         public Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains)
             where T : Common.Extensions.NpOn.CommonBaseDomain.BaseDomain => throw new NotSupportedException();
-        public Task<INpOnWrapperResult?> Execute(Common.Extensions.NpOn.CommonDb.DbCommands.NpOnDbExecuteCommand command) =>
+        public override Task<INpOnWrapperResult?> Execute(Common.Extensions.NpOn.CommonDb.DbCommands.NpOnDbExecuteCommand command) =>
             ExecuteAsync(command.CommandText, command.Parameters?.ToList() ?? []);
         public Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName) =>
             throw new NotSupportedException();
@@ -418,7 +417,7 @@ public sealed class MultiEngineSagaLiveIntegrationTests(ITestOutputHelper output
         string sqlitePath = Path.Combine(Path.GetTempPath(), $"npon_tc06_sqlite_{Guid.CreateVersion7():N}.db");
         var sqliteOpt = new SqliteConnectOptions();
         sqliteOpt.SetConnectionString($"Data Source={sqlitePath};Pooling=False;");
-        var sqliteFactory = new GenericDbDriverFactory(EDb.Sqlite, sqliteOpt, connectionNumber: 1);
+        var sqliteFactory = new SqliteDriverFactory(sqliteOpt, connectionNumber: 1);
         var sqlite = new SqliteReconcileBulkWrapper(sqliteFactory);
 
         var cluster = Cluster.Builder().AddContactPoint(ScyllaHost).WithPort(scyllaPort).Build();

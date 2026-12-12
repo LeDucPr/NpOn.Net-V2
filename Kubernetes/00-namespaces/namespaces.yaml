@@ -4,7 +4,7 @@
 #   - npon-data          : Stateful Databases (PostgreSQL, ClickHouse, ScyllaDB, MySQL, MongoDB)
 #   - npon-messaging     : Cache & Message Brokers (Dragonfly, RabbitMQ, Redpanda Kafka + Console)
 #   - npon-observability : Telemetry Stack (Prometheus, Alertmanager, Loki, Promtail, Grafana)
-#   - npon-apps          : Application Services (SSO Gateway, Account, General, Tracker)
+#   - npon-apps          : Application Services (SSO Gateway, Account, Query, Tracker)
 # ==============================================================================
 apiVersion: v1
 kind: Namespace

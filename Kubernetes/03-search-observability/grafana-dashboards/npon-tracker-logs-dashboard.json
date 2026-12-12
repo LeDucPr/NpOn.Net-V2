@@ -85,10 +85,13 @@
                       "Audit": { "color": "super-light-green", "index": 6 },
                       "DB": { "color": "light-green", "index": 4 },
                       "HTTP": { "color": "light-blue", "index": 0 },
+                      "Job": { "color": "text", "index": 9 },
                       "Kafka": { "color": "light-red", "index": 3 },
                       "RabbitMQ": { "color": "light-yellow", "index": 2 },
                       "Saga": { "color": "super-light-purple", "index": 7 },
-                      "gRPC": { "color": "light-purple", "index": 1 }
+                      "gRPC": { "color": "light-purple", "index": 1 },
+                      "gRPC-IN": { "color": "light-purple", "index": 1 },
+                      "gRPC-OUT": { "color": "purple", "index": 8 }
                     },
                     "type": "value"
                   }
@@ -150,6 +153,29 @@
             "properties": [{ "id": "custom.width", "value": 150 }]
           },
           {
+            "matcher": { "id": "byName", "options": "target_service" },
+            "properties": [{ "id": "custom.width", "value": 150 }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "target_endpoint" },
+            "properties": [{ "id": "custom.width", "value": 280 }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "span_id" },
+            "properties": [{ "id": "custom.width", "value": 150 }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "parent_span_id" },
+            "properties": [{ "id": "custom.width", "value": 150 }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "attributes_json" },
+            "properties": [
+              { "id": "custom.width", "value": 260 },
+              { "id": "custom.inspect", "value": true }
+            ]
+          },
+          {
             "matcher": { "id": "byName", "options": "message" },
             "properties": [{ "id": "custom.width", "value": 360 }]
           },
@@ -175,7 +201,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT\n    created_at AS time,\n    multiIf(severity_bucket = 3, 'ERROR', severity_bucket = 2, 'WARN', 'INFO') AS level,\n    multiIf(\n        startsWith(action_name, 'Saga') OR positionCaseInsensitive(source, 'Saga') > 0, 'Saga',\n        startsWith(action_name, 'RMQ '), 'RabbitMQ',\n        startsWith(action_name, 'Kafka '), 'Kafka',\n        log_type = 1, 'HTTP',\n        log_type = 2, 'gRPC',\n        log_type = 3, 'DB',\n        log_type = 4, 'Audit',\n        'AppLog'\n    ) AS channel,\n    if(service_name = '', '(unknown)', service_name) AS service,\n    if(correlation_id != '', correlation_id, trace_id) AS request_id,\n    trace_id,\n    action_name AS action,\n    query_code,\n    status_code,\n    round(duration_ms, 1) AS duration_ms,\n    error_code,\n    error_message,\n    message,\n    account_id,\n    client_ip\nFROM np_on_db.system_log FINAL\nWHERE $__timeFilter(created_at)\n  AND severity_bucket IN (${severity_level})\n  AND ('${service_name:raw}' = '$__all' OR service_name IN (${service_name:singlequote}))\n  AND (trimBoth(${trace_id:singlequote}) = ''\n       OR trace_id = trimBoth(${trace_id:singlequote})\n       OR correlation_id = trimBoth(${trace_id:singlequote})\n       OR positionCaseInsensitive(trace_id, trimBoth(${trace_id:singlequote})) > 0\n       OR positionCaseInsensitive(correlation_id, trimBoth(${trace_id:singlequote})) > 0)\n  AND (trimBoth(${account_id:singlequote}) = ''\n       OR positionCaseInsensitive(account_id, trimBoth(${account_id:singlequote})) > 0)\n  AND (trimBoth(${search:singlequote}) = ''\n       OR positionCaseInsensitive(action_name, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(message, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(error_message, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(query_code, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(source, trimBoth(${search:singlequote})) > 0)\nORDER BY if(trimBoth(${trace_id:singlequote}) != '', toUnixTimestamp64Milli(toDateTime64(created_at, 3)), -toUnixTimestamp64Milli(toDateTime64(created_at, 3))) ASC\nLIMIT 200\nSETTINGS do_not_merge_across_partitions_select_final = 1",
+          "rawSql": "SELECT\n    created_at AS time,\n    multiIf(severity_bucket = 3, 'ERROR', severity_bucket = 2, 'WARN', 'INFO') AS level,\n    multiIf(\n        startsWith(action_name, 'Saga') OR positionCaseInsensitive(source, 'Saga') > 0, 'Saga',\n        startsWith(action_name, 'RMQ '), 'RabbitMQ',\n        startsWith(action_name, 'Kafka '), 'Kafka',\n        category = 1, 'HTTP',\n        category = 2, 'gRPC-IN',\n        category = 3, 'gRPC-OUT',\n        category = 4 OR category = 5, 'DB',\n        category = 7, 'Audit',\n        category = 8, 'Job',\n        'AppLog'\n    ) AS channel,\n    if(service_name = '', '(unknown)', service_name) AS service,\n    target_service,\n    target_endpoint,\n    if(correlation_id != '', correlation_id, trace_id) AS request_id,\n    trace_id,\n    span_id,\n    parent_span_id,\n    action_name AS action,\n    query_code,\n    status_code,\n    round(duration_ms, 1) AS duration_ms,\n    error_code,\n    error_message,\n    message,\n    attributes_json,\n    account_id,\n    client_ip\nFROM np_on_db.system_log FINAL\nWHERE $__timeFilter(created_at)\n  AND severity_bucket IN (${severity_level:csv})\n  AND ('${service_name:raw}' = '$__all' OR service_name IN (${service_name:singlequote}))\n  AND (trimBoth(${trace_id:singlequote}) = ''\n       OR trace_id = trimBoth(${trace_id:singlequote})\n       OR correlation_id = trimBoth(${trace_id:singlequote})\n       OR span_id = trimBoth(${trace_id:singlequote})\n       OR parent_span_id = trimBoth(${trace_id:singlequote})\n       OR positionCaseInsensitive(trace_id, trimBoth(${trace_id:singlequote})) > 0\n       OR positionCaseInsensitive(correlation_id, trimBoth(${trace_id:singlequote})) > 0)\n  AND (trimBoth(${account_id:singlequote}) = ''\n       OR positionCaseInsensitive(account_id, trimBoth(${account_id:singlequote})) > 0)\n  AND (trimBoth(${search:singlequote}) = ''\n       OR positionCaseInsensitive(action_name, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(target_service, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(target_endpoint, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(message, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(error_message, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(query_code, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(attributes_json, trimBoth(${search:singlequote})) > 0\n       OR positionCaseInsensitive(source, trimBoth(${search:singlequote})) > 0)\nORDER BY if(trimBoth(${trace_id:singlequote}) != '', toUnixTimestamp64Milli(toDateTime64(created_at, 3)), -toUnixTimestamp64Milli(toDateTime64(created_at, 3))) ASC\nLIMIT 200\nSETTINGS do_not_merge_across_partitions_select_final = 1",
           "refId": "A"
         }
       ],
@@ -815,6 +841,7 @@
         "type": "query"
       },
       {
+        "allValue": "1,2,3",
         "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
         "hide": 0,
         "includeAll": true,

@@ -2,8 +2,12 @@ using Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Servi
 
 namespace Controllers.NpOn.SSO.Controllers;
 
-public class HostingApp(
-    PermissionService permissionService,
+/// <summary>
+/// Background hosted service that synchronizes controller permission metadata on startup
+/// using a scoped <see cref="PermissionService"/> instance to avoid captive dependencies.
+/// </summary>
+public sealed class HostingApp(
+    IServiceScopeFactory scopeFactory,
     ILogger<HostingApp> logger) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
@@ -15,21 +19,29 @@ public class HostingApp(
             {
                 try
                 {
-                    success = await permissionService.AutoSyncPermissionController();
+                    await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+                    var permissionService = scope.ServiceProvider.GetRequiredService<PermissionService>();
+                    success = await permissionService.AutoSyncPermissionController(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
                 }
                 catch (Exception ex)
                 {
-                    logger.LogWarning($"Connect Error (Timeout): {ex.Message}");
+                    logger.LogWarning(ex, "Permission controller sync attempt failed: {Message}", ex.Message);
                 }
 
-                if (!success) await Task.Delay(1000, cancellationToken); // delay has token to cancel
+                if (!success)
+                {
+                    await Task.Delay(1000, cancellationToken).ConfigureAwait(false);
+                }
             }
         }, cancellationToken);
+
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
-    {
-        return Task.CompletedTask;
-    }
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

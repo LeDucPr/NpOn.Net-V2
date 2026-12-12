@@ -28,7 +28,7 @@ public class MssqlMetadataDto
     public List<string> Features { get; set; } = new();
 }
 
-public class MssqlAllTypesRModel : NpOnBaseGrpcObject
+public sealed record MssqlAllTypesRModel : NpOnBaseGrpcObject
 {
     public sbyte ColSByte { get; set; }
     public short ColSmallInt { get; set; }

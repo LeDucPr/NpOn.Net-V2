@@ -141,16 +141,16 @@ public sealed class SagaAuditFlushWorkerUnitTests
         var pgStub = new StubPostgresFactory { ShouldFail = true };
         var chStub = new SpyClickHouseFactory { FailureMode = SpyClickHouseFailureMode.Throw };
 
+        var flushOptions = new SagaAuditFlushOptions
+        {
+            MaxBatchSize = 10,
+            EnableClickHouseArchival = true,
+            ClickHouseFailOpen = true
+        };
         using var worker = new SagaAuditFlushWorker(
             channel,
-            pgStub,
-            chStub,
-            new SagaAuditFlushOptions
-            {
-                MaxBatchSize = 10,
-                EnableClickHouseArchival = true,
-                ClickHouseFailOpen = true
-            });
+            [new PostgresSagaAuditSink(pgStub, flushOptions), new ClickHouseSagaAuditSink(chStub, flushOptions)],
+            flushOptions);
 
         var a1 = new SagaEntityAudit { EntityTypeName = "orders", CompositeKey = "K1", OperationType = EMergeClassification.Inserted, FromVersion = 0, ToVersion = 1, ChangedFieldsJson = "{\"v\":1}" };
         var a2 = new SagaEntityAudit { EntityTypeName = "orders", CompositeKey = "K2", OperationType = EMergeClassification.Updated, FromVersion = 1, ToVersion = 2, ChangedFieldsJson = "{\"v\":2}" };
@@ -200,17 +200,17 @@ public sealed class SagaAuditFlushWorkerUnitTests
         var pgStub = new StubPostgresFactory();
         var chStub = new SpyClickHouseFactory { FailureMode = SpyClickHouseFailureMode.Succeed };
 
+        var flushOptions = new SagaAuditFlushOptions
+        {
+            MaxBatchSize = 10,
+            EnableClickHouseArchival = true,
+            ClickHouseFailOpen = false,
+            ClickHouseAuditTableName = "custom_olap_audit"
+        };
         using var worker = new SagaAuditFlushWorker(
             channel,
-            pgStub,
-            chStub,
-            new SagaAuditFlushOptions
-            {
-                MaxBatchSize = 10,
-                EnableClickHouseArchival = true,
-                ClickHouseFailOpen = false,
-                ClickHouseAuditTableName = "custom_olap_audit"
-            });
+            [new PostgresSagaAuditSink(pgStub, flushOptions), new ClickHouseSagaAuditSink(chStub, flushOptions)],
+            flushOptions);
 
         var a1 = new SagaEntityAudit
         {
@@ -266,16 +266,16 @@ public sealed class SagaAuditFlushWorkerUnitTests
         var pgStub = new StubPostgresFactory();
         var chStub = new SpyClickHouseFactory { FailureMode = SpyClickHouseFailureMode.Throw };
 
+        var flushOptions = new SagaAuditFlushOptions
+        {
+            MaxBatchSize = 10,
+            EnableClickHouseArchival = true,
+            ClickHouseFailOpen = false
+        };
         using var worker = new SagaAuditFlushWorker(
             channel,
-            pgStub,
-            chStub,
-            new SagaAuditFlushOptions
-            {
-                MaxBatchSize = 10,
-                EnableClickHouseArchival = true,
-                ClickHouseFailOpen = false
-            });
+            [new PostgresSagaAuditSink(pgStub, flushOptions), new ClickHouseSagaAuditSink(chStub, flushOptions)],
+            flushOptions);
 
         Assert.True(channel.TryWrite(new SagaAuditBatch([
             new SagaEntityAudit { EntityTypeName = "orders", CompositeKey = "K-ERR", OperationType = EMergeClassification.Inserted, FromVersion = 0, ToVersion = 1 }
@@ -299,17 +299,17 @@ public sealed class SagaAuditFlushWorkerUnitTests
             FailResultMessage = "Simulated CH 503"
         };
 
+        var flushOptions = new SagaAuditFlushOptions
+        {
+            MaxBatchSize = 10,
+            EnableClickHouseArchival = true,
+            ClickHouseFailOpen = false,
+            ClickHouseAuditTableName = "strict_audit"
+        };
         using var worker = new SagaAuditFlushWorker(
             channel,
-            pgStub,
-            chStub,
-            new SagaAuditFlushOptions
-            {
-                MaxBatchSize = 10,
-                EnableClickHouseArchival = true,
-                ClickHouseFailOpen = false,
-                ClickHouseAuditTableName = "strict_audit"
-            });
+            [new PostgresSagaAuditSink(pgStub, flushOptions), new ClickHouseSagaAuditSink(chStub, flushOptions)],
+            flushOptions);
 
         Assert.True(channel.TryWrite(new SagaAuditBatch([
             new SagaEntityAudit { EntityTypeName = "orders", CompositeKey = "K-FAILRES", OperationType = EMergeClassification.Inserted, FromVersion = 0, ToVersion = 1 }
@@ -333,16 +333,16 @@ public sealed class SagaAuditFlushWorkerUnitTests
             FailResultMessage = "Simulated CH 503"
         };
 
+        var flushOptions = new SagaAuditFlushOptions
+        {
+            MaxBatchSize = 10,
+            EnableClickHouseArchival = true,
+            ClickHouseFailOpen = true
+        };
         using var worker = new SagaAuditFlushWorker(
             channel,
-            pgStub,
-            chStub,
-            new SagaAuditFlushOptions
-            {
-                MaxBatchSize = 10,
-                EnableClickHouseArchival = true,
-                ClickHouseFailOpen = true
-            });
+            [new PostgresSagaAuditSink(pgStub, flushOptions), new ClickHouseSagaAuditSink(chStub, flushOptions)],
+            flushOptions);
 
         Assert.True(channel.TryWrite(new SagaAuditBatch([
             new SagaEntityAudit { EntityTypeName = "orders", CompositeKey = "K-OPEN", OperationType = EMergeClassification.Inserted, FromVersion = 0, ToVersion = 1 }
@@ -362,16 +362,16 @@ public sealed class SagaAuditFlushWorkerUnitTests
         var pgStub = new StubPostgresFactory();
         var chStub = new SpyClickHouseFactory { FailureMode = SpyClickHouseFailureMode.Succeed };
 
+        var flushOptions = new SagaAuditFlushOptions
+        {
+            MaxBatchSize = 10,
+            EnableClickHouseArchival = true,
+            ClickHouseFailOpen = true
+        };
         using var worker = new SagaAuditFlushWorker(
             channel,
-            pgStub,
-            chStub,
-            new SagaAuditFlushOptions
-            {
-                MaxBatchSize = 10,
-                EnableClickHouseArchival = true,
-                ClickHouseFailOpen = true
-            });
+            [new PostgresSagaAuditSink(pgStub, flushOptions), new ClickHouseSagaAuditSink(chStub, flushOptions)],
+            flushOptions);
 
         Assert.True(channel.TryWrite(new SagaAuditBatch([
             new SagaEntityAudit { EntityTypeName = "orders", CompositeKey = "K-CANCEL", OperationType = EMergeClassification.Inserted, FromVersion = 0, ToVersion = 1 }
@@ -397,6 +397,7 @@ public sealed class SagaAuditFlushWorkerUnitTests
         using var channel = new SagaAuditChannel(10);
         Assert.Throws<ArgumentException>(() => new SagaAuditFlushWorker(
             channel,
+            [],
             options: new SagaAuditFlushOptions
             {
                 AuditTableName = pgTableName,

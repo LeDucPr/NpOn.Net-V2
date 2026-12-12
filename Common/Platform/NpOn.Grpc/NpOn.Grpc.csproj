@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Grpc</PackageId>
+        <AssemblyName>NpOn.Grpc</AssemblyName>
+        <RootNamespace>NpOn.Grpc</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Grpc.Net.ClientFactory" />
+        <PackageReference Include="Microsoft.IdentityModel.Tokens" />
+        <PackageReference Include="Newtonsoft.Json" />
+        <PackageReference Include="protobuf-net" />
+        <PackageReference Include="protobuf-net.Grpc.AspNetCore" />
+        <PackageReference Include="protobuf-net.Grpc.AspNetCore.Reflection" />
+        <PackageReference Include="protobuf-net.Grpc.ClientFactory" />
+        <PackageReference Include="System.IdentityModel.Tokens.Jwt" />
+        <PackageReference Include="System.ServiceModel.Primitives" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data.Abstractions\NpOn.Data.Abstractions.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data\NpOn.Data.csproj" />
+        <ProjectReference Include="..\..\Messaging\NpOn.Messaging.Abstractions\NpOn.Messaging.Abstractions.csproj" />
+    </ItemGroup>
+
+</Project>

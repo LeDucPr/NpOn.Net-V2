@@ -24,25 +24,66 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace MicroServices.Account.Service.NpOn.AccountService.Services;
 
-public class AuthenticationService(
-    IPostgresFactoryWrapper baseRepository,
-    IAuthenticationStorageAdapter authenticationStorageAdapter,
-    // IAccountInfoStorageAdapter accountInfoStorageAdapter,
-    IZeroMqTwoWayFactory zeroMqTwoWayFactory,
-    IAccountPermissionService accountPermissionService,
-    IAccountTokenAndPermissionRedisRepository redisRepository,
-    IRabbitMqProducer? rabbitMqProducer,
-    // IKafkaProducer kafkaProducer,
-    ILogger<CommonService> logger,
-    ISagaRuntimeAccessor? sagaRuntimeAccessor = null
-) : CommonService(logger), IAuthenticationService
+public class AuthenticationService : CommonService, IAuthenticationService
 {
-    private readonly int _expireTokenMinutes =
-        EApplicationConfiguration.LoginTokenExpiresTime.GetAppSettingConfig().AsDefaultInt() != 0
-            ? EApplicationConfiguration.LoginTokenExpiresTime.GetAppSettingConfig().AsDefaultInt()
-            : 480;
-    private readonly IRabbitMqProducer? _legacyRabbitMqProducer = rabbitMqProducer;
-    private readonly IZeroMqTwoWayFactory? _zeroMqTwoWayFactory = zeroMqTwoWayFactory;
+    private readonly IPostgresFactoryWrapper baseRepository;
+    private readonly IAuthenticationStorageAdapter authenticationStorageAdapter;
+    private readonly IZeroMqTwoWayFactory? _zeroMqTwoWayFactory;
+    private readonly IAccountPermissionInternalService accountPermissionService;
+    private readonly IAccountTokenAndPermissionRedisRepository redisRepository;
+    private readonly IRabbitMqProducer? _legacyRabbitMqProducer;
+    private readonly ISagaRuntimeAccessor? sagaRuntimeAccessor;
+    private readonly int _expireTokenMinutes;
+
+    public AuthenticationService(
+        IPostgresFactoryWrapper baseRepository,
+        IAuthenticationStorageAdapter authenticationStorageAdapter,
+        IZeroMqTwoWayFactory zeroMqTwoWayFactory,
+        IAccountPermissionInternalService accountPermissionService,
+        IAccountTokenAndPermissionRedisRepository redisRepository,
+        IRabbitMqProducer? rabbitMqProducer,
+        ILogger<CommonService> logger,
+        ISagaRuntimeAccessor? sagaRuntimeAccessor = null)
+        : base(logger)
+    {
+        ArgumentNullException.ThrowIfNull(baseRepository);
+        ArgumentNullException.ThrowIfNull(authenticationStorageAdapter);
+        ArgumentNullException.ThrowIfNull(accountPermissionService);
+        ArgumentNullException.ThrowIfNull(redisRepository);
+
+        this.baseRepository = baseRepository;
+        this.authenticationStorageAdapter = authenticationStorageAdapter;
+        _zeroMqTwoWayFactory = zeroMqTwoWayFactory;
+        this.accountPermissionService = accountPermissionService;
+        this.redisRepository = redisRepository;
+        _legacyRabbitMqProducer = rabbitMqProducer;
+        this.sagaRuntimeAccessor = sagaRuntimeAccessor;
+
+        int configuredExpiry = EApplicationConfiguration.LoginTokenExpiresTime.GetAppSettingConfig().AsDefaultInt();
+        _expireTokenMinutes = configuredExpiry != 0 ? configuredExpiry : 480;
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public AuthenticationService(
+        IPostgresFactoryWrapper baseRepository,
+        IAuthenticationStorageAdapter authenticationStorageAdapter,
+        IZeroMqTwoWayFactory zeroMqTwoWayFactory,
+        IAccountPermissionInternalService accountPermissionService,
+        IAccountTokenAndPermissionRedisRepository redisRepository,
+        ILogger<CommonService> logger,
+        IRabbitMqProducer? rabbitMqProducer = null,
+        ISagaRuntimeAccessor? sagaRuntimeAccessor = null)
+        : this(
+            baseRepository,
+            authenticationStorageAdapter,
+            zeroMqTwoWayFactory,
+            accountPermissionService,
+            redisRepository,
+            rabbitMqProducer,
+            logger,
+            sagaRuntimeAccessor)
+    {
+    }
 
     #region Signup And Accept
 

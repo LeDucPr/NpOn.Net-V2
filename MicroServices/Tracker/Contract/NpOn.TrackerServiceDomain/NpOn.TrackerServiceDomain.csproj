@@ -8,7 +8,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <PackageReference Include="NpOn.CommonBaseDomain" />
+      <PackageReference Include="NpOn.Core" />
     </ItemGroup>
 
     <ItemGroup>

@@ -449,7 +449,7 @@ public class InterServiceAuth3A3BTests
                 authMode: EInterServiceAuthMode.ServiceMesh,
                 serviceMeshTrustDomain: "npon.local",
                 trustedProxyIps: ["127.0.0.1", "::1"],
-                allowedIdentities: ["sso", "spiffe://npon.local/ns/prod/sa/general"]);
+                allowedIdentities: ["sso", "spiffe://npon.local/ns/prod/sa/query"]);
 
         // 1. Trusted loopback proxy + valid SPIFFE URI -> PASS
         bool passed = false;
@@ -654,7 +654,7 @@ public class InterServiceAuth3A3BTests
         rejectedCtx.Request.Path = "/AccountService/GetInfo";
         rejectedCtx.Request.ContentType = "application/grpc";
         rejectedCtx.Request.Headers[DefaultHeaderConstant.GrpcForwardedClientCert] =
-            "URI=spiffe://cluster.local/ns/npon-v2/sa/general-service";
+            "URI=spiffe://cluster.local/ns/npon-v2/sa/query-service";
 
         await middleware.InvokeAsync(rejectedCtx);
         Assert.Equal(StatusCodes.Status401Unauthorized, rejectedCtx.Response.StatusCode);

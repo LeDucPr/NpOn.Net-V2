@@ -3,9 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing a row from <c>acc_srv_account_address</c>.
+/// </summary>
 [ProtoContract]
-// acc_srv_account_address
-public class AccountAddressRModel : BaseAccountRModelFromGrpcTable
+public sealed record AccountAddressRModel : BaseAccountRModelFromGrpcTable
 {
     [ProtoMember(1)] public Guid Id { get; set; }
     [ProtoMember(2)] public required Guid AccountId { get; set; }

@@ -4,28 +4,36 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Text;
 using Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
+using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonApplication.Services;
 using Common.Extensions.NpOn.CommonBaseDomain;
 using Common.Extensions.NpOn.CommonDb.DbCommands;
 using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
 using Common.Extensions.NpOn.CommonMode;
+using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
+using Common.Extensions.NpOn.ICommonDb.DbResults.Grpc;
 using Common.Infrastructures.DbFactories.NpOn.ClickHouseFactory;
 using Common.Infrastructures.NpOn.KafkaExtCm.Events;
 using Common.Infrastructures.NpOn.KafkaExtCm.Senders;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
+using MicroServices.Query.Contract.NpOn.QueryServiceCommand.Commands;
+using MicroServices.Query.Contract.NpOn.QueryServiceCommand.Queries;
+using MicroServices.Query.Contract.NpOn.QueryServiceReadModel.ReadModels;
+using MicroServices.Query.Service.NpOn.IQueryService;
 using MicroServices.Tracker.Contract.NpOn.TrackerServiceCommand.Commands;
 using MicroServices.Tracker.Contract.NpOn.TrackerServiceDomain.Domains;
 using MicroServices.Tracker.Contract.NpOn.TrackerServiceReadModel.ReadModels;
 using MicroServices.Tracker.Definitions.NpOn.TrackerEnum;
+using MicroServices.Tracker.Service.NpOn.ITrackerService;
 using MicroServices.Tracker.Service.NpOn.TrackerService.Services;
 using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter;
-using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter.GeneralProtoClient;
+using MicroServices.Tracker.StorageAdapter.NpOn.TrackerStorageAdapter.QueryProtoClient;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
-using ProtoGeneral = NpOn.Protos.General.V1;
 
 namespace NpOn.Core.Tests;
 
@@ -405,17 +413,17 @@ public class TrackerLogPipelineSimulationTests
         Assert.DoesNotContain("HiddenPwd999", errRec.InputPayload);
         Assert.DoesNotContain("top-secret-bearer", errRec.InputPayload);
 
-        var protoCmd = errRec.ToProtoCommand();
-        Assert.Equal("trace-err-003", protoCmd.TraceId);
-        Assert.Equal((int)ETrackerPipelineSeverity.Error, protoCmd.SeverityBucket);
-        Assert.Contains("***", protoCmd.InputPayload);
+        var trackerCmd = errRec.ToCommand();
+        Assert.Equal("trace-err-003", trackerCmd.TraceId);
+        Assert.Equal(ETrackerSeverityBucket.Error, trackerCmd.SeverityBucket);
+        Assert.Contains("***", trackerCmd.InputPayload);
     }
 
     [Fact]
-    public async Task Simulation04_SystemLogStorageAdapter_ResolvesQueriesThroughGeneralService_WithL1Cache()
+    public async Task Simulation04_SystemLogStorageAdapter_ResolvesQueriesThroughQueryService_WithL1Cache()
     {
-        var fakeGeneralClient = new FakeFldMasterProtoClient();
-        SeedTrackerQuerySpecs(fakeGeneralClient);
+        var fakeQueryClient = new FakeFldMasterService();
+        SeedTrackerQuerySpecs(fakeQueryClient);
 
         var fakeClickHouse = new FakeClickHouseFactoryWrapper();
         var logId = IndexerMode.CreateGuid();
@@ -509,13 +517,13 @@ public class TrackerLogPipelineSimulationTests
                 ]);
         };
 
-        var l1Cache = new TrackerGeneralCommandL1Cache();
-        var adapter = new SystemLogStorageAdapter(fakeClickHouse, fakeGeneralClient, l1Cache);
+        var l1Cache = new TrackerQueryCommandL1Cache();
+        var adapter = new SystemLogStorageAdapter(fakeClickHouse, fakeQueryClient, l1Cache);
 
         var fromUtc = nowUtc.AddMinutes(-15);
         var toUtc = nowUtc.AddMinutes(5);
 
-        // Call each ETrackerQueryCode twice: first call resolves via GeneralService, second hits L1 cache.
+        // Call each ETrackerQueryCode twice: first call resolves via QueryService, second hits L1 cache.
         var bySeverity1 = await adapter.SearchBySeverityAsync(ETrackerSeverityBucket.Error, fromUtc, toUtc, "SSO", 50, 0);
         var bySeverity2 = await adapter.SearchBySeverityAsync(ETrackerSeverityBucket.Error, fromUtc, toUtc, "SSO", 50, 0);
 
@@ -525,7 +533,7 @@ public class TrackerLogPipelineSimulationTests
         var stats1 = await adapter.GetStatsByMinuteAsync(fromUtc, toUtc, ETrackerSeverityBucket.Error, "SSO");
         var stats2 = await adapter.GetStatsByMinuteAsync(fromUtc, toUtc, ETrackerSeverityBucket.Error, "SSO");
 
-        Assert.Equal(3, fakeGeneralClient.GetExecCommandCallCount);
+        Assert.Equal(3, fakeQueryClient.GetExecCommandCallCount);
         Assert.Equal(6, fakeClickHouse.ExecutedCommands.Count);
 
         Assert.NotNull(bySeverity1);
@@ -694,7 +702,7 @@ public class TrackerLogPipelineSimulationTests
         return predicate();
     }
 
-    private static void SeedTrackerQuerySpecs(FakeFldMasterProtoClient client)
+    private static void SeedTrackerQuerySpecs(FakeFldMasterService client)
     {
         client.Specs[ETrackerQueryCode.SystemLogSearchBySeverity.ToQueryCode()] = CreateClickHouseSpec(
             "SELECT * FROM np_on_db.system_log WHERE severity_bucket = @severity_bucket AND created_at >= @from_utc AND created_at <= @to_utc",
@@ -709,20 +717,16 @@ public class TrackerLogPipelineSimulationTests
             "from_utc", "to_utc", "severity_bucket", "service_name");
     }
 
-    private static ProtoGeneral.CommandRModel CreateClickHouseSpec(string sql, params string[] paramNames)
+    private static CommandRModel CreateClickHouseSpec(string sql, params string[] paramNames)
     {
-        var model = new ProtoGeneral.CommandRModel
+        return new CommandRModel
         {
             CommandText = sql,
-            DatabaseType = (int)EDb.ClickHouse,
-            ExecType = (int)EExecType.Query
+            DatabaseType = EDb.ClickHouse,
+            ExecType = EExecType.Query,
+            DeserializeParamType = typeof(object),
+            Parameters = paramNames.Select(p => new NpOnDbCommandParam(p, null)).ToArray()
         };
-        foreach (string p in paramNames)
-        {
-            model.Parameters.Add(new ProtoGeneral.NpOnDbCommandParamRModel { ParamName = p });
-        }
-
-        return model;
     }
 
     private static INpOnWrapperResult CreateFakeTabularResult(
@@ -732,6 +736,172 @@ public class TrackerLogPipelineSimulationTests
         var result = new FakeClickHouseTabularResult(nameToIndexMap, rows);
         result.SetSuccess();
         return result;
+    }
+
+    [Fact]
+    public async Task Simulation06_OutboundAndInboundGrpc_PropagatesSpanHierarchyTargetEndpointAndAttributesJson()
+    {
+        var ssoSpy = new SpyTrackerLogPublisher();
+        var accountSpy = new SpyTrackerLogPublisher();
+
+        var ssoInterceptor = new TrackerGrpcLoggingInterceptor(
+                ssoSpy,
+                NullLogger<TrackerGrpcLoggingInterceptor>.Instance,
+                options: new TrackerPipelineOptions { ServiceName = "SSO", Enabled = true })
+            .ForOutboundTarget("http://account-service.npon-apps.svc.cluster.local:40004");
+
+        var accountInterceptor = new TrackerGrpcLoggingInterceptor(
+            accountSpy,
+            NullLogger<TrackerGrpcLoggingInterceptor>.Instance,
+            options: new TrackerPipelineOptions { ServiceName = "AccountService", Enabled = true });
+
+        using var rootScope = TraceContext.BeginScope(
+            explicitTraceId: "0123456789abcdef0123456789abcdef",
+            explicitCorrelationId: "NP-20261211-210000-ABCDEF");
+        string rootSpanId = TraceContext.CurrentSpanId;
+
+        var grpcMethod = new Method<string, string>(
+            MethodType.Unary,
+            "MicroServices.Account.Service.NpOn.IAccountService.AuthenticationService",
+            "Login",
+            Marshallers.Create(s => Encoding.UTF8.GetBytes(s), b => Encoding.UTF8.GetString(b)),
+            Marshallers.Create(s => Encoding.UTF8.GetBytes(s), b => Encoding.UTF8.GetString(b)));
+
+        var clientContext = new ClientInterceptorContext<string, string>(
+            grpcMethod,
+            host: null,
+            new CallOptions(new Metadata()));
+
+        Metadata? capturedOutboundHeaders = null;
+        var call = ssoInterceptor.AsyncUnaryCall(
+            "login-req",
+            clientContext,
+            (req, ctx) =>
+            {
+                capturedOutboundHeaders = ctx.Options.Headers;
+                return new AsyncUnaryCall<string>(
+                    Task.FromResult("login-ok"),
+                    Task.FromResult(new Metadata()),
+                    () => Status.DefaultSuccess,
+                    () => [],
+                    () => { });
+            });
+
+        string outboundRes = await call.ResponseAsync;
+        Assert.Equal("login-ok", outboundRes);
+        Assert.NotNull(capturedOutboundHeaders);
+
+        var outboundRecord = Assert.Single(ssoSpy.Records);
+        Assert.Equal("SSO", outboundRecord.ServiceName);
+        Assert.Equal("AccountService", outboundRecord.TargetService);
+        Assert.Equal(
+            "http://account-service.npon-apps.svc.cluster.local:40004/MicroServices.Account.Service.NpOn.IAccountService.AuthenticationService/Login",
+            outboundRecord.TargetEndpoint);
+        Assert.Equal("0123456789abcdef0123456789abcdef", outboundRecord.TraceId);
+        Assert.Equal(rootSpanId, outboundRecord.ParentSpanId);
+        Assert.False(string.IsNullOrWhiteSpace(outboundRecord.SpanId));
+        Assert.NotEqual(rootSpanId, outboundRecord.SpanId);
+
+        // Verify self-exclusion for Code-First ITrackerLogService / TrackerLogService prevents recursive telemetry loops
+        var trackerSelfMethod = new Method<string, string>(
+            MethodType.Unary,
+            "MicroServices.Tracker.Service.NpOn.ITrackerService.TrackerLogService",
+            "PushLogs",
+            Marshallers.Create(s => Encoding.UTF8.GetBytes(s), b => Encoding.UTF8.GetString(b)),
+            Marshallers.Create(s => Encoding.UTF8.GetBytes(s), b => Encoding.UTF8.GetString(b)));
+        var selfCall = ssoInterceptor.AsyncUnaryCall(
+            "self-log",
+            new ClientInterceptorContext<string, string>(trackerSelfMethod, host: null, new CallOptions(new Metadata())),
+            (req, ctx) => new AsyncUnaryCall<string>(
+                Task.FromResult("ok"), Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { }));
+        Assert.Equal("ok", await selfCall.ResponseAsync);
+        Assert.Single(ssoSpy.Records); // Still 1: PushLogs to TrackerLogService was self-excluded
+
+        // Verify downstream inbound gRPC server receives traceparent carrying outboundRecord.SpanId as parent_span_id
+        var serverContext = new FakeServerCallContext(
+            method: "/MicroServices.Account.Service.NpOn.IAccountService.AuthenticationService/Login",
+            host: "account-service.npon-apps.svc.cluster.local:40004",
+            peer: "ipv4:10.42.0.10:51234",
+            requestHeaders: capturedOutboundHeaders!);
+
+        string inboundRes = await accountInterceptor.UnaryServerHandler(
+            "login-req",
+            serverContext,
+            (_, _) => Task.FromResult("login-ok"));
+        Assert.Equal("login-ok", inboundRes);
+
+        var inboundRecord = Assert.Single(accountSpy.Records);
+        Assert.Equal("AccountService", inboundRecord.ServiceName);
+        Assert.Equal("0123456789abcdef0123456789abcdef", inboundRecord.TraceId);
+        Assert.Equal(outboundRecord.SpanId, inboundRecord.ParentSpanId);
+        Assert.False(string.IsNullOrWhiteSpace(inboundRecord.SpanId));
+        Assert.NotEqual(outboundRecord.SpanId, inboundRecord.SpanId);
+
+        // Verify Code-First ToCommand() -> TrackerLogAddCommand -> SystemLog preserves span/target/attributes_json for ClickHouse
+        TrackerLogAddCommand addCmd = outboundRecord.ToCommand();
+        Assert.Equal(outboundRecord.SpanId, addCmd.SpanId);
+        Assert.Equal(outboundRecord.ParentSpanId, addCmd.ParentSpanId);
+        Assert.Equal("AccountService", addCmd.TargetService);
+        Assert.Equal(outboundRecord.TargetEndpoint, addCmd.TargetEndpoint);
+        Assert.Contains("peer.service", addCmd.AttributesJson, StringComparison.Ordinal);
+
+        var domainLog = new SystemLog(addCmd);
+        Assert.Equal(outboundRecord.SpanId, domainLog.SpanId);
+        Assert.Equal(outboundRecord.ParentSpanId, domainLog.ParentSpanId);
+        Assert.Equal("AccountService", domainLog.TargetService);
+        Assert.Equal(outboundRecord.TargetEndpoint, domainLog.TargetEndpoint);
+        Assert.Contains("peer.service", domainLog.AttributesJson, StringComparison.Ordinal);
+        Assert.Contains("AccountService", domainLog.AttributesJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Simulation07_TraceContextLogEnricher_EnrichesSerilogEventsWithActiveTraceAndCorrelationId()
+    {
+        var enricher = new TraceContextLogEnricher();
+        var logEvent = new Serilog.Events.LogEvent(
+            DateTimeOffset.UtcNow,
+            Serilog.Events.LogEventLevel.Information,
+            exception: null,
+            new Serilog.Events.MessageTemplate([]),
+            []);
+
+        var propFactory = new SimpleSerilogPropertyFactory();
+        using var scope = TraceContext.BeginScope(
+            traceparent: "00-fedcba9876543210fedcba9876543210-1122334455667788-01",
+            explicitCorrelationId: "NP-20261211-210500-LOKI99");
+
+        enricher.Enrich(logEvent, propFactory);
+
+        Assert.Equal("\"fedcba9876543210fedcba9876543210\"", logEvent.Properties[TraceContextLogEnricher.TraceIdPropertyName].ToString());
+        Assert.Equal("\"1122334455667788\"", logEvent.Properties[TraceContextLogEnricher.ParentSpanIdPropertyName].ToString());
+        Assert.Equal("\"NP-20261211-210500-LOKI99\"", logEvent.Properties[TraceContextLogEnricher.CorrelationIdPropertyName].ToString());
+        Assert.Equal($"\"{TraceContext.CurrentSpanId}\"", logEvent.Properties[TraceContextLogEnricher.SpanIdPropertyName].ToString());
+    }
+
+    private sealed class SimpleSerilogPropertyFactory : Serilog.Core.ILogEventPropertyFactory
+    {
+        public Serilog.Events.LogEventProperty CreateProperty(string name, object? value, bool destructureObjects = false) =>
+            new(name, new Serilog.Events.ScalarValue(value));
+    }
+
+    private sealed class FakeServerCallContext(
+        string method,
+        string host,
+        string peer,
+        Metadata requestHeaders) : ServerCallContext
+    {
+        protected override string MethodCore => method;
+        protected override string HostCore => host;
+        protected override string PeerCore => peer;
+        protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(1);
+        protected override Metadata RequestHeadersCore => requestHeaders;
+        protected override CancellationToken CancellationTokenCore => CancellationToken.None;
+        protected override Metadata ResponseTrailersCore { get; } = [];
+        protected override Status StatusCore { get; set; } = Status.DefaultSuccess;
+        protected override WriteOptions? WriteOptionsCore { get; set; }
+        protected override AuthContext AuthContextCore => new("test", new Dictionary<string, List<AuthProperty>>());
+        protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) => throw new NotImplementedException();
+        protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
     }
 
     private sealed class SpyTrackerLogPublisher : ITrackerLogPublisher
@@ -824,29 +994,32 @@ public class TrackerLogPipelineSimulationTests
         public IReadOnlyList<object[]>? RawData { get; } = rawData;
     }
 
-    private sealed class FakeFldMasterProtoClient : ProtoGeneral.FldMasterProtoService.FldMasterProtoServiceClient
+    private sealed class FakeFldMasterService : IFldMasterService
     {
-        public Dictionary<string, ProtoGeneral.CommandRModel> Specs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, CommandRModel> Specs { get; } = new(StringComparer.Ordinal);
         public int GetExecCommandCallCount;
 
-        public override AsyncUnaryCall<ProtoGeneral.CommandRModelResponseProto> GetExecCommandAsync(
-            ProtoGeneral.TblFldExecutionCommand request,
-            Metadata? headers = null,
-            DateTime? deadline = null,
-            CancellationToken cancellationToken = default)
+        public Task<CommonResponse<CommandRModel?>> GetExecCommand(TblFldExecutionCommand request)
         {
             Interlocked.Increment(ref GetExecCommandCallCount);
 
-            var reply = Specs.TryGetValue(request.Code, out var spec)
-                ? new ProtoGeneral.CommandRModelResponseProto { Status = true, Data = spec }
-                : new ProtoGeneral.CommandRModelResponseProto { Status = false };
+            var reply = new CommonResponse<CommandRModel?>();
+            if (!string.IsNullOrEmpty(request.Code) && Specs.TryGetValue(request.Code, out var spec))
+            {
+                reply.Data = spec;
+                reply.SetSuccess();
+            }
+            else
+            {
+                reply.SetFail($"Query '{request.Code}' not found.");
+            }
 
-            return new AsyncUnaryCall<ProtoGeneral.CommandRModelResponseProto>(
-                Task.FromResult(reply),
-                Task.FromResult(new Metadata()),
-                () => Status.DefaultSuccess,
-                () => [],
-                () => { });
+            return Task.FromResult(reply);
         }
+
+        public Task<CommonResponse> ExecuteDomainAction(DomainActionCommand command) => throw new NotImplementedException();
+        public Task<CommonResponse<List<TblFldRModel>>> GetExecution(TblFldExecutionCommand executionCommand) => throw new NotImplementedException();
+        public Task<CommonResponse<INpOnGrpcObject>> Execute(TblFldExecutionCommand executionCommand) => throw new NotImplementedException();
+        public Task<CommonResponse<BulkSyncQueriesRModel?>> BulkSyncQueries(BulkSyncQueriesCommand command) => throw new NotImplementedException();
     }
 }

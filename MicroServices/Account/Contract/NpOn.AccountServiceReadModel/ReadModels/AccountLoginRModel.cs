@@ -4,8 +4,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing an account login session row from <c>acc_srv_account_login</c>.
+/// </summary>
 [ProtoContract]
-public sealed class AccountLoginRModel : BaseAccountRModelFromGrpcTable
+public sealed record AccountLoginRModel : BaseAccountRModelFromGrpcTable
 {
     [ProtoMember(1)] public Guid? Id { get; set; }
     [ProtoMember(2)] public required Guid AccountId { get; set; }

@@ -1,0 +1,324 @@
+# ==============================================================================
+# YUGABYTEDB — Namespace: npon-data (3-Node Multi-Rack HA Cluster, RF=3)
+# Internal DNS: yugabyte.npon-data.svc.cluster.local
+#   - YSQL (PostgreSQL-compatible): :5433
+#   - YCQL (Cassandra-compatible) : :9042
+#   - Master Web UI & Metrics     : :7000 (/prometheus-metrics)
+#   - TServer Web UI & Metrics    : :9000 (/prometheus-metrics)
+#   - YSQL Metrics                : :13000 (/prometheus-metrics)
+# Headless DNS: yugabyte-{0,1,2}.yugabyte-headless.npon-data.svc.cluster.local
+# Uses FQDN-based Raft addressing + Parallel podManagementPolicy so 3-node
+# bootstrap AND simultaneous cold reboots (all Pod IPs changed) recover cleanly.
+# ==============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: yugabyte-headless
+  namespace: npon-data
+  labels:
+    app: yugabyte
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: yugabyte
+  ports:
+    - name: master-rpc
+      port: 7100
+      targetPort: 7100
+    - name: master-ui
+      port: 7000
+      targetPort: 7000
+    - name: tserver-rpc
+      port: 9100
+      targetPort: 9100
+    - name: tserver-ui
+      port: 9000
+      targetPort: 9000
+    - name: ysql
+      port: 5433
+      targetPort: 5433
+    - name: ycql
+      port: 9042
+      targetPort: 9042
+    - name: ysql-metrics
+      port: 13000
+      targetPort: 13000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: yugabyte
+  namespace: npon-data
+  labels:
+    app: yugabyte
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9000"
+    prometheus.io/path: "/prometheus-metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: yugabyte
+  ports:
+    - name: ysql
+      port: 5433
+      targetPort: 5433
+    - name: ycql
+      port: 9042
+      targetPort: 9042
+    - name: master-ui
+      port: 7000
+      targetPort: 7000
+    - name: tserver-ui
+      port: 9000
+      targetPort: 9000
+    - name: ysql-metrics
+      port: 13000
+      targetPort: 13000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: yugabyte
+  namespace: npon-data
+  labels:
+    app: yugabyte
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  serviceName: yugabyte-headless
+  podManagementPolicy: Parallel
+  replicas: 3
+  selector:
+    matchLabels:
+      app: yugabyte
+  template:
+    metadata:
+      labels:
+        app: yugabyte
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: data
+    spec:
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: init-yugabyte
+          image: busybox:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              sysctl -w fs.aio-max-nr=1048576 || true
+              sysctl -w vm.max_map_count=1048576 || true
+              mkdir -p /mnt/disk0/master /mnt/disk0/tserver
+              chmod 777 /mnt/disk0 /mnt/disk0/master /mnt/disk0/tserver
+              ORDINAL="${POD_NAME##*-}"
+              RACK_NUM=$((ORDINAL + 1))
+              echo "PLACEMENT_ZONE=rack${RACK_NUM}" > /yb-env/node.env
+              echo "[init-yugabyte] ${POD_NAME} -> placement_zone=rack${RACK_NUM}"
+          volumeMounts:
+            - name: yugabyte-data
+              mountPath: /mnt/disk0
+            - name: yb-env
+              mountPath: /yb-env
+      containers:
+        - name: yb-master
+          image: yugabytedb/yugabyte:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              source /yb-env/node.env
+              HEADLESS="yugabyte-headless.npon-data.svc.cluster.local"
+              SELF_FQDN="${POD_NAME}.${HEADLESS}"
+              MASTER_ADDRS="yugabyte-0.${HEADLESS}:7100,yugabyte-1.${HEADLESS}:7100,yugabyte-2.${HEADLESS}:7100"
+              for i in $(seq 1 30); do
+                if getent hosts "${SELF_FQDN}" >/dev/null 2>&1; then break; fi
+                echo "[yb-master] waiting for CoreDNS ${SELF_FQDN} (${i}/30)..."
+                sleep 1
+              done
+              echo "[yb-master] starting ${SELF_FQDN} zone=${PLACEMENT_ZONE} masters=${MASTER_ADDRS}"
+              exec /home/yugabyte/bin/yb-master \
+                --fs_data_dirs=/mnt/disk0/master \
+                --master_addresses="${MASTER_ADDRS}" \
+                --rpc_bind_addresses="${SELF_FQDN}:7100" \
+                --server_broadcast_addresses="${SELF_FQDN}:7100" \
+                --webserver_interface=0.0.0.0 \
+                --webserver_port=7000 \
+                --replication_factor=3 \
+                --placement_cloud=k3s \
+                --placement_region=npon-local \
+                --placement_zone="${PLACEMENT_ZONE}" \
+                --use_private_ip=never \
+                --durable_wal_write=false \
+                --memory_limit_hard_bytes=536870912 \
+                --undefok=num_cpus,enable_ysql \
+                --stderrthreshold=0 \
+                --logtostderr=true
+          ports:
+            - containerPort: 7100
+              name: master-rpc
+            - containerPort: 7000
+              name: master-ui
+          volumeMounts:
+            - name: yugabyte-data
+              mountPath: /mnt/disk0
+            - name: yb-env
+              mountPath: /yb-env
+          startupProbe:
+            tcpSocket:
+              port: 7000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health-check
+              port: 7000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: 7000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "768Mi"
+        - name: yb-tserver
+          image: yugabytedb/yugabyte:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              source /yb-env/node.env
+              HEADLESS="yugabyte-headless.npon-data.svc.cluster.local"
+              SELF_FQDN="${POD_NAME}.${HEADLESS}"
+              MASTER_ADDRS="yugabyte-0.${HEADLESS}:7100,yugabyte-1.${HEADLESS}:7100,yugabyte-2.${HEADLESS}:7100"
+              for i in $(seq 1 30); do
+                if getent hosts "${SELF_FQDN}" >/dev/null 2>&1; then break; fi
+                echo "[yb-tserver] waiting for CoreDNS ${SELF_FQDN} (${i}/30)..."
+                sleep 1
+              done
+              echo "[yb-tserver] starting ${SELF_FQDN} zone=${PLACEMENT_ZONE} masters=${MASTER_ADDRS}"
+              exec /home/yugabyte/bin/yb-tserver \
+                --fs_data_dirs=/mnt/disk0/tserver \
+                --tserver_master_addrs="${MASTER_ADDRS}" \
+                --rpc_bind_addresses="${SELF_FQDN}:9100" \
+                --server_broadcast_addresses="${SELF_FQDN}:9100" \
+                --webserver_interface=0.0.0.0 \
+                --webserver_port=9000 \
+                --enable_ysql=true \
+                --pgsql_proxy_bind_address=0.0.0.0:5433 \
+                --pgsql_proxy_webserver_port=13000 \
+                --cql_proxy_bind_address=0.0.0.0:9042 \
+                --placement_cloud=k3s \
+                --placement_region=npon-local \
+                --placement_zone="${PLACEMENT_ZONE}" \
+                --use_private_ip=never \
+                --durable_wal_write=false \
+                --memory_limit_hard_bytes=1610612736 \
+                --ysql_max_connections=150 \
+                --stderrthreshold=0 \
+                --logtostderr=true
+          ports:
+            - containerPort: 9100
+              name: tserver-rpc
+            - containerPort: 9000
+              name: tserver-ui
+            - containerPort: 5433
+              name: ysql
+            - containerPort: 9042
+              name: ycql
+            - containerPort: 13000
+              name: ysql-metrics
+          volumeMounts:
+            - name: yugabyte-data
+              mountPath: /mnt/disk0
+            - name: yb-env
+              mountPath: /yb-env
+          startupProbe:
+            tcpSocket:
+              port: 5433
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: 5433
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: 9000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "768Mi"
+            limits:
+              cpu: "1500m"
+              memory: "2Gi"
+      volumes:
+        - name: yb-env
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: yugabyte-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: yugabyte-pdb
+  namespace: npon-data
+  labels:
+    app: yugabyte
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: yugabyte

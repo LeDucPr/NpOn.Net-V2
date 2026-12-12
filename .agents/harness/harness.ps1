@@ -72,7 +72,11 @@ $controllerFiles = Get-ChildItem -Path "Controllers" -Recurse -File | Where-Obje
 $disallowedRefs = @(
     "Npgsql", "SqlConnection", "MySqlConnector", "MySqlConnection",
     "ClickHouse", "Cassandra", "MongoDB.Driver", "DuckDB",
-    "Sqlite", "YugaByte", "Elastic", "Neo4j",
+    "Sqlite", "YugaByte", "Elastic", "Neo4j", "Minio", "StackExchange.Redis",
+    "NpOn.Data", "NpOn.Data.Postgres", "NpOn.Data.Cassandra", "NpOn.Data.ClickHouse",
+    "NpOn.Data.DuckDb", "NpOn.Data.Mssql", "NpOn.Data.MySql", "NpOn.Data.MongoDb",
+    "NpOn.Data.Redis", "NpOn.Data.ElasticSearch", "NpOn.Data.Neo4j", "NpOn.Data.Sqlite",
+    "NpOn.Data.YugaByte", "NpOn.Data.MinIo", "NpOn.GenericDbFactory",
     "PostgresFactory", "MssqlFactory", "CassandraFactory", "MySqlFactory",
     "ClickHouseFactory", "MongoDbFactory", "DuckDbFactory", "YugaByteFactory"
 )
@@ -88,11 +92,43 @@ foreach ($file in $controllerFiles) {
 }
 $controllerViolationsCount = $archViolations.Count
 
-# 1.2 Kiem tra Central Package Management (CPM): Cam Version="..." trong <PackageReference>
-$csprojFiles = Get-ChildItem -Path $RootPath -Recurse -Filter "*.csproj" | Where-Object { $_.FullName -notmatch "\\(bin|obj)\\" }
+# 1.1b Kiem tra ranh gioi Common 6-Group DAG (khong reverse dep, khong Sdk.Web, tach fat deps)
+$commonCsprojFiles = Get-ChildItem -Path (Join-Path $RootPath "Common") -Recurse -Filter "*.csproj" | Where-Object { $_.FullName -notmatch "\\(bin|obj)\\" }
+$allowedAspNetCorePlatformPackages = @("NpOn.Grpc", "NpOn.Hosting.AspNetCore", "NpOn.Observability.Tracker", "NpOn.Security.Jwt")
+foreach ($cproj in $commonCsprojFiles) {
+    $cRaw = Get-Content -Path $cproj.FullName -Raw
+    $projName = [System.IO.Path]::GetFileNameWithoutExtension($cproj.Name)
+    $relCommonPath = $cproj.FullName.Substring($RootPath.Length).TrimStart('\', '/').Replace('\', '/')
+
+    if ($cRaw -match 'Sdk\s*=\s*"Microsoft\.NET\.Sdk\.Web"') {
+        $archViolations += "Common Boundary Violation in ${relCommonPath}: Microsoft.NET.Sdk.Web is prohibited in Common libraries."
+    }
+
+    if ($cRaw -match 'FrameworkReference\s+Include\s*=\s*"Microsoft\.AspNetCore\.App"' -and ($allowedAspNetCorePlatformPackages -notcontains $projName)) {
+        $archViolations += "Common Boundary Violation in ${relCommonPath}: FrameworkReference Microsoft.AspNetCore.App is restricted to Group 6 Platform packages."
+    }
+
+    if ($cRaw -match 'MicroServices[\\/]' -or $cRaw -match 'Include\s*=\s*"NpOn\.(AccountEnum|ShareAccountConstant|AccountService|IAccountService|QueryService|IQueryService|TrackerEnum|TrackerConstant|TrackerService|ITrackerService|Tracker2WayService)[^"]*"') {
+        $archViolations += "Reverse Dependency Violation in ${relCommonPath}: Common packages must not reference MicroServices contracts or assemblies."
+    }
+
+    if ($relCommonPath -like "Common/Data/*" -and ($cRaw -match 'Include\s*=\s*"(Grpc\.|protobuf-net)[^"]*"')) {
+        $archViolations += "Fat Dependency Violation in ${relCommonPath}: Group 2 Data packages must not reference Grpc.* or protobuf-net*."
+    }
+
+    if ($projName -eq "NpOn.Saga" -and ($cRaw -match 'Include\s*=\s*"(Npgsql|ClickHouse\.Client|RabbitMQ\.Client|NpOn\.Data\.Postgres|NpOn\.Data\.ClickHouse|NpOn\.Messaging\.RabbitMq)"')) {
+        $archViolations += "Fat Dependency Violation in ${relCommonPath}: NpOn.Saga core must not reference concrete DB/broker drivers."
+    }
+}
+
+# 1.2 Kiem tra Central Package Management (CPM): Cam Version="..." trong <PackageReference> va cam NpOn.GenericDbFactory
+$csprojFiles = Get-ChildItem -Path $RootPath -Recurse -Filter "*.csproj" | Where-Object { $_.FullName -notmatch "\\(bin|obj|artifacts)\\" }
 $cpmViolations = @()
 foreach ($proj in $csprojFiles) {
     $projRaw = Get-Content -Path $proj.FullName -Raw
+    if ($projRaw -match 'Include\s*=\s*"NpOn\.GenericDbFactory"') {
+        $archViolations += "Architecture Violation in $($proj.FullName): Legacy NpOn.GenericDbFactory reference must be replaced by INpOnDbFactoryRegistry + provider packages."
+    }
     $cpmMatches = [regex]::Matches(
         $projRaw,
         '<PackageReference\b[^>]*\bVersion\s*=',
@@ -105,7 +141,7 @@ foreach ($proj in $csprojFiles) {
 }
 
 if ($archViolations.Count -eq 0) {
-    Write-Badge "PASS" "Kien truc phan tang Gateway / Microservices / UDAL: HOP LE (0/20 DB driver violations)"
+    Write-Badge "PASS" "Kien truc phan tang Gateway / Microservices / Common 6-Group DAG: HOP LE (0 violations across $($commonCsprojFiles.Count) Common + Gateway)"
 } else {
     foreach ($v in $archViolations) { Write-Badge "FAIL" $v }
     $archSuccess = $false
@@ -122,6 +158,7 @@ if ($cpmViolations.Count -eq 0) {
 # 1.3 Bien dich Solution
 $errorLines = @()
 $warningLines = @()
+$solutionBuildSuccess = $true
 if (-not $SkipBuild) {
     $commonBuildScript = Join-Path $RootPath "build-common.ps1"
     if (Test-Path $commonBuildScript) {
@@ -129,6 +166,7 @@ if (-not $SkipBuild) {
         if ($LASTEXITCODE -ne 0) {
             Write-Badge "FAIL" "build-common.ps1 failed with exit code $LASTEXITCODE"
             $archSuccess = $false
+            $solutionBuildSuccess = $false
         }
     }
 
@@ -148,6 +186,7 @@ if (-not $SkipBuild) {
             if ($errorLines.Count -eq 0) { $buildOutput | Select-Object -Last 30 | ForEach-Object { Write-Host "   $_" -ForegroundColor Red } }
         }
         $archSuccess = $false
+        $solutionBuildSuccess = $false
     }
 } else {
     Write-Badge "WARN" "Bo qua buoc bien dich (--SkipBuild)"
@@ -266,39 +305,44 @@ if (-not $isLiveMode) {
 $testFilter = ($exclusions | Select-Object -Unique) -join "&"
 Write-Badge "INFO" "Applied xUnit Filter: $(if ($testFilter) { $testFilter } else { '<None - All Tests>' })"
 
-Write-Badge "INFO" "Dang thuc thi bo test NpOn.Core.Tests..."
-$testArgs = @("test", "Test/NpOn.Core.Tests/NpOn.Core.Tests.csproj", "-c", $Configuration, "--no-build", "--nologo")
-if (-not [string]::IsNullOrWhiteSpace($testFilter)) {
-    $testArgs += @("--filter", $testFilter)
-}
-$testArgs += @("--", "xUnit.ParallelizeTestCollections=false")
-$testOutput = & dotnet @testArgs 2>&1
-$testExitCode = $LASTEXITCODE
-
-$testSummaryMatch = $testOutput | Where-Object { $_ -match "Failed:\s+(\d+),\s+Passed:\s+(\d+),\s+Skipped:\s+(\d+),\s+Total:\s+(\d+)" } | Select-Object -Last 1
-
 $testsPassed = 0
 $testsFailed = 0
 $testsSkipped = 0
 $testsTotal = 0
+$testSuccess = $false
 
-if ($testSummaryMatch -and $testSummaryMatch -match "Failed:\s+(\d+),\s+Passed:\s+(\d+),\s+Skipped:\s+(\d+),\s+Total:\s+(\d+)") {
-    $testsFailed = [int]$matches[1]
-    $testsPassed = [int]$matches[2]
-    $testsSkipped = [int]$matches[3]
-    $testsTotal = [int]$matches[4]
-}
-
-$testSuccess = ($testExitCode -eq 0 -and $testsFailed -eq 0 -and $testsSkipped -eq 0 -and $testsTotal -gt 0)
-
-if ($testSuccess) {
-    Write-Badge "PASS" "Toan bo Test Cases hoan tat xuat sac! (Passed: $testsPassed/$testsTotal, Failed: $testsFailed, Skipped: $testsSkipped)"
-    Write-Badge "PASS" "Dynamic IL Emit Mapper: DA XAC THUC CHINH XAC"
-    Write-Badge "PASS" "Object Pool & Zero-Allocation: DA XAC THUC HOAT DONG ON DINH"
+if (-not $solutionBuildSuccess) {
+    Write-Badge "FAIL" "Bo qua Stage 2 vi Stage 1 bien dich THAT BAI (tranh chay --no-build tren DLL cu)."
 } else {
-    Write-Badge "FAIL" "Bo test phat hien loi hoac co test bi skip! (Exit=$testExitCode, Passed=$testsPassed/$testsTotal, Failed=$testsFailed, Skipped=$testsSkipped)"
-    if ($DetailedDebug) {
-        $testOutput | Where-Object { $_ -match "Error|Failed|Exception|Assert\.|Skipped" } | Select-Object -First 60 | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+    Write-Badge "INFO" "Dang thuc thi bo test NpOn.Core.Tests..."
+    $testArgs = @("test", "Test/NpOn.Core.Tests/NpOn.Core.Tests.csproj", "-c", $Configuration, "--no-build", "--nologo")
+    if (-not [string]::IsNullOrWhiteSpace($testFilter)) {
+        $testArgs += @("--filter", $testFilter)
+    }
+    $testArgs += @("--", "xUnit.ParallelizeTestCollections=false")
+    $testOutput = & dotnet @testArgs 2>&1
+    $testExitCode = $LASTEXITCODE
+
+    $testSummaryMatch = $testOutput | Where-Object { $_ -match "Failed:\s+(\d+),\s+Passed:\s+(\d+),\s+Skipped:\s+(\d+),\s+Total:\s+(\d+)" } | Select-Object -Last 1
+
+    if ($testSummaryMatch -and $testSummaryMatch -match "Failed:\s+(\d+),\s+Passed:\s+(\d+),\s+Skipped:\s+(\d+),\s+Total:\s+(\d+)") {
+        $testsFailed = [int]$matches[1]
+        $testsPassed = [int]$matches[2]
+        $testsSkipped = [int]$matches[3]
+        $testsTotal = [int]$matches[4]
+    }
+
+    $testSuccess = ($testExitCode -eq 0 -and $testsFailed -eq 0 -and $testsSkipped -eq 0 -and $testsTotal -gt 0)
+
+    if ($testSuccess) {
+        Write-Badge "PASS" "Toan bo Test Cases hoan tat xuat sac! (Passed: $testsPassed/$testsTotal, Failed: $testsFailed, Skipped: $testsSkipped)"
+        Write-Badge "PASS" "Dynamic IL Emit Mapper: DA XAC THUC CHINH XAC"
+        Write-Badge "PASS" "Object Pool & Zero-Allocation: DA XAC THUC HOAT DONG ON DINH"
+    } else {
+        Write-Badge "FAIL" "Bo test phat hien loi hoac co test bi skip! (Exit=$testExitCode, Passed=$testsPassed/$testsTotal, Failed=$testsFailed, Skipped=$testsSkipped)"
+        if ($DetailedDebug) {
+            $testOutput | Where-Object { $_ -match "Error|Failed|Exception|Assert\.|Skipped" } | Select-Object -First 60 | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
+        }
     }
 }
 
@@ -321,9 +365,14 @@ Write-Header "STAGE 3: HIEU NANG, ZERO-ALLOCATION & BENCHMARK"
 $stage3Start = Get-Date
 $perfSuccess = $true
 
+$benchLines = @()
+if (-not $solutionBuildSuccess) {
+    Write-Badge "FAIL" "Bo qua Stage 3 vi Stage 1 bien dich THAT BAI (khong chay benchmark tren DLL cu)."
+    $perfSuccess = $false
+} else {
 Write-Badge "INFO" "Chay Benchmark IL Emit Mapper & CompiledSagaMetadata (10,000 iterations hot-path in-process)..."
 
-$benchFilter = "FullyQualifiedName~ILEmitZeroAllocationTests|FullyQualifiedName~TC07_IlEmitMetadataAndZeroGcBenchmarkTests|FullyQualifiedName~SagaIlEmitZeroGcBenchmarkTests"
+$benchFilter = "FullyQualifiedName~ILEmitZeroAllocationTests|FullyQualifiedName~SagaIlEmitZeroGcBenchmarkTests"
 $benchArgs = @(
     "test", "Test/NpOn.Core.Tests/NpOn.Core.Tests.csproj",
     "-c", $Configuration,
@@ -336,7 +385,6 @@ $benchArgs = @(
 $benchOutput = & dotnet @benchArgs 2>&1
 $benchExitCode = $LASTEXITCODE
 
-$benchLines = @()
 $benchRegex = '\[BENCH\]\s+Suite=(?<Suite>\S+)\s+Iterations=(?<Iter>\d+)\s+OpsPerSec=(?<Ops>[0-9.,]+)\s+Gen0=(?<G0>\d+)\s+Gen1=(?<G1>\d+)\s+Gen2=(?<G2>\d+)\s+ExactAllocBytes=(?<Alloc>\d+)'
 foreach ($line in $benchOutput) {
     $lineStr = [string]$line
@@ -363,6 +411,7 @@ foreach ($line in $benchOutput) {
 if ($benchExitCode -ne 0) {
     Write-Badge "FAIL" "Child-process IL Emit benchmark test run exited with code $benchExitCode"
     $perfSuccess = $false
+}
 }
 
 if ($benchLines.Count -eq 0) {

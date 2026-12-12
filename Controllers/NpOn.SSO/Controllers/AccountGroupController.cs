@@ -4,16 +4,17 @@ using Common.Extensions.NpOn.CommonGrpcContract;
 using Common.Extensions.NpOn.CommonMode;
 using Controllers.NpOn.SSO.Requests;
 using Controllers.NpOn.SSO.Validators;
+using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 using MicroServices.Account.Definitions.NpOn.AccountEnum;
+using MicroServices.Account.Service.NpOn.IAccountService;
 using Microsoft.AspNetCore.Mvc;
-using NpOn.Protos.Account.V1;
 
 namespace Controllers.NpOn.SSO.Controllers;
 
 public class AccountGroupController(
     ILogger<AccountController> logger,
     ContextService contextService,
-    AccountGroupProtoService.AccountGroupProtoServiceClient accountGroupProtoClient
+    IAccountGroupService accountGroupService
 ) : BaseSsoController(logger, contextService)
 {
     private readonly ContextService _contextService = contextService;
@@ -61,17 +62,17 @@ public class AccountGroupController(
                 return;
             }
 
-            var protoReq = new AccountGroupAddOrChangeCommand
+            Guid groupId = request.GroupId.AsDefaultGuid();
+            var command = new AccountGroupAddOrChangeCommand
             {
-                Leader = request.Leader.ToString(),
+                GroupId = groupId != Guid.Empty ? groupId : null,
+                Leader = request.Leader,
+                GroupName = request.GroupName,
+                Members = request.Members is { Length: > 0 } ? request.Members : null,
+                GroupTypes = request.GroupTypes ?? [],
             };
-            var groupId = request.GroupId.AsDefaultGuid();
-            if (groupId != Guid.Empty) protoReq.GroupId = groupId.ToString();
-            if (request.GroupName != null) protoReq.GroupName = request.GroupName;
-            if (request.Members is { Length: > 0 }) protoReq.Members.AddRange(request.Members.Select(x => x.ToString()));
-            if (request.GroupTypes is { Length: > 0 }) protoReq.GroupTypes.AddRange(request.GroupTypes.Select(x => (int)x));
 
-            var addOrChangeResponse = await accountGroupProtoClient.GroupAddOrChangeAsync(protoReq);
+            var addOrChangeResponse = await accountGroupService.GroupAddOrChange(command);
 
             if (!addOrChangeResponse.Status)
             {
@@ -117,32 +118,28 @@ public class AccountGroupController(
                 return;
             }
 
-            var protoReq = new AccountGroupCopyCommand
+            var command = new AccountGroupCopyCommand
             {
-                GroupIdNeedCopy = request.GroupIdNeedCopy.ToString(),
+                GroupIdNeedCopy = request.GroupIdNeedCopy,
                 IsAdmin = isAdmin,
+                RequesterLeader = callerId.HasValue && callerId.Value != Guid.Empty ? callerId.Value : null,
+                Components = request.Components
+                    .Select(x => new AccountGroupCopyComponentCommand
+                    {
+                        Leader = x.Leader,
+                        GroupName = x.GroupName,
+                        GroupTypes = x.GroupTypes,
+                        MemberAdds = x.MemberAdds is { Length: > 0 } ? x.MemberAdds : null,
+                        MemberExcludes = x.MemberExcludes is { Length: > 0 } ? x.MemberExcludes : null,
+                    })
+                    .ToArray(),
             };
-            if (callerId.HasValue && callerId.Value != Guid.Empty)
-                protoReq.RequesterLeader = callerId.Value.ToString();
-            foreach (var x in request.Components)
-            {
-                var comp = new AccountGroupCopyComponentCommand
-                {
-                    Leader = x.Leader.ToString(),
-                };
-                if (x.GroupName != null) comp.GroupName = x.GroupName;
-                if (x.GroupTypes is { Length: > 0 }) comp.GroupTypes.AddRange(x.GroupTypes.Select(t => (int)t));
-                if (x.MemberAdds is { Length: > 0 }) comp.MemberAdds.AddRange(x.MemberAdds.Select(m => m.ToString()));
-                if (x.MemberExcludes is { Length: > 0 }) comp.MemberExcludes.AddRange(x.MemberExcludes.Select(m => m.ToString()));
-                protoReq.Components.Add(comp);
-            }
 
-            var addOrChangeResponse = await accountGroupProtoClient.GroupCopyAsync(protoReq);
+            var addOrChangeResponse = await accountGroupService.GroupCopy(command);
 
             if (!addOrChangeResponse.Status)
             {
-                if (addOrChangeResponse.HasErrorCode &&
-                    addOrChangeResponse.ErrorCode == (int)EErrorCode.PermissionDeny)
+                if (addOrChangeResponse.ErrorCode == EErrorCode.PermissionDeny)
                 {
                     if (HttpContext != null)
                         HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -150,7 +147,7 @@ public class AccountGroupController(
                     return;
                 }
 
-                response.SetFail(addOrChangeResponse.ErrorMessages.Count > 0
+                response.SetFail(addOrChangeResponse.ErrorMessages is { Count: > 0 }
                     ? addOrChangeResponse.ErrorMessages
                     : ["AccountGroup Copy fail"]);
                 return;
@@ -181,15 +178,15 @@ public class AccountGroupController(
                 return;
             }
 
-            var protoReq = new AccountGroupDeleteCommand
+            var command = new AccountGroupDeleteCommand
             {
-                GroupId = request.GroupId.ToString(),
-                Leader = request.Leader.ToString(),
+                GroupId = request.GroupId,
+                Leader = request.Leader,
+                GroupName = request.GroupName,
+                Members = request.Members is { Length: > 0 } ? request.Members : null,
             };
-            if (request.GroupName != null) protoReq.GroupName = request.GroupName;
-            if (request.Members is { Length: > 0 }) protoReq.Members.AddRange(request.Members.Select(x => x.ToString()));
 
-            var addOrChangeResponse = await accountGroupProtoClient.GroupOrMemberDeleteAsync(protoReq);
+            var addOrChangeResponse = await accountGroupService.GroupOrMemberDelete(command);
 
             if (!addOrChangeResponse.Status)
             {

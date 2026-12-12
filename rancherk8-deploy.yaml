@@ -68,8 +68,8 @@ items:
           - name: ASPNETCORE_URLS
             value: "http://+:40004" # Fix lỗi IPv6
           # Ghi đè Service URLs
-          - name: GeneralServiceUrl
-            value: "http://generalservice:40000"
+          - name: QueryServiceUrl
+            value: "http://queryservice:40000"
           - name: AccountServiceUrl
             value: "http://accountservice:40004"
           # Ghi đè Hạ tầng (DB, Redis, Kafka, RabbitMQ) trỏ ra Host Windows
@@ -102,25 +102,25 @@ items:
           emptyDir: {}
 
 # ==========================================
-# --- 3. GENERAL SERVICE ---
+# --- 3. QUERY SERVICE ---
 # ==========================================
 - apiVersion: apps/v1
   kind: Deployment
   metadata:
-    name: generalservice
+    name: queryservice
   spec:
     replicas: 1
     selector:
       matchLabels:
-        app: generalservice
+        app: queryservice
     template:
       metadata:
         labels:
-          app: generalservice
+          app: queryservice
       spec:
         containers:
-        - name: generalservice
-          image: npon-v2-aiot-backend-generalservice:latest
+        - name: queryservice
+          image: npon-v2-aiot-backend-queryservice:latest
           imagePullPolicy: Never
           ports:
           - containerPort: 40000
@@ -171,10 +171,10 @@ items:
 - apiVersion: v1
   kind: Service
   metadata:
-    name: generalservice
+    name: queryservice
   spec:
     selector:
-      app: generalservice
+      app: queryservice
     ports:
     - port: 40000
       targetPort: 40000

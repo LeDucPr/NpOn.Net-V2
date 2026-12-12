@@ -72,7 +72,7 @@ spec:
             - name: InterServiceAuthMode
               value: "ServiceMesh"
             - name: InterServiceAllowedIdentities
-              value: "AccountService,GeneralService"
+              value: "AccountService,QueryService"
             - name: GrpcMaxMessageSizeBytes
               value: "31457280"
             - name: GrpcTimeoutSeconds

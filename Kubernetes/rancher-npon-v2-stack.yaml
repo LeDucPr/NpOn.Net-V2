@@ -7,7 +7,7 @@
 #     Prometheus (LB :9090), Grafana (LB :3000) with Prometheus + ClickHouse
 #     datasources & NpOn Tracker 3-Partition Dashboard
 #   - Microservices (Direct K8s DNS, imagePullPolicy: Never):
-#     general-service (:40000), account-service (:40004),
+#     query-service (:40000), account-service (:40004),
 #     tracker-service (gRPC :40003, metrics :40013),
 #     sso-controller (LB :14023, :15023)
 # ==============================================================================
@@ -1653,14 +1653,14 @@ spec:
 # 5. MICROSERVICES — Direct K8s DNS + Inter-Service JWT Auth
 # ==============================================================================
 
-# --- 5.1 GeneralService (Dynamic Query Master — Port 40000 gRPC HTTP/2) ---
+# --- 5.1 QueryService (Dynamic Query Master — Port 40000 gRPC HTTP/2) ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: general-service
+  name: query-service
   namespace: npon-v2
   labels:
-    app: general-service
+    app: query-service
     npon.layer: microservice
 spec:
   type: ClusterIP
@@ -1669,30 +1669,30 @@ spec:
       port: 40000
       targetPort: 40000
   selector:
-    app: general-service
+    app: query-service
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: general-service
+  name: query-service
   namespace: npon-v2
   labels:
-    app: general-service
+    app: query-service
     npon.layer: microservice
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: general-service
+      app: query-service
   template:
     metadata:
       labels:
-        app: general-service
+        app: query-service
         npon.layer: microservice
     spec:
       containers:
-        - name: general-service
-          image: npon-v2-aiot-backend-generalservice:latest
+        - name: query-service
+          image: npon-v2-aiot-backend-queryservice:latest
           imagePullPolicy: Never
           ports:
             - containerPort: 40000
@@ -1704,7 +1704,7 @@ spec:
                 name: npon-interservice-secret
           env:
             - name: AppName
-              value: "GeneralService"
+              value: "QueryService"
             - name: ASPNETCORE_URLS
               value: "http://+:40000"
             - name: HostDomain
@@ -1713,8 +1713,8 @@ spec:
               value: "40000"
             - name: IsStartAsync
               value: "false"
-            - name: GeneralServiceUrl
-              value: "http://general-service:40000"
+            - name: QueryServiceUrl
+              value: "http://query-service:40000"
             - name: AccountServiceUrl
               value: "http://account-service:40004"
             - name: IsUsePostgres
@@ -1727,10 +1727,10 @@ spec:
               value: "true"
             - name: RedisConnectString
               value: "dragonfly.npon-v2.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
-            - name: IsUseCachingExecutionGeneralService
+            - name: IsUseCachingExecutionQueryService
               value: "true"
             - name: InterServiceAllowedIdentities
-              value: "SSO,AccountService,GeneralService,TrackerService"
+              value: "SSO,AccountService,QueryService,TrackerService,QueryDeployCli"
           volumeMounts:
             - name: dp-keys
               mountPath: /home/app/.aspnet
@@ -1815,8 +1815,8 @@ spec:
               value: "40004"
             - name: IsStartAsync
               value: "false"
-            - name: GeneralServiceUrl
-              value: "http://general-service:40000"
+            - name: QueryServiceUrl
+              value: "http://query-service:40000"
             - name: AccountServiceUrl
               value: "http://account-service:40004"
             - name: TrackerServiceUrl
@@ -1852,7 +1852,7 @@ spec:
             - name: RefreshTokenExpiredTime
               value: "16"
             - name: InterServiceAllowedIdentities
-              value: "SSO,AccountService,GeneralService,TrackerService"
+              value: "SSO,AccountService,QueryService,TrackerService"
           volumeMounts:
             - name: dp-keys
               mountPath: /home/app/.aspnet
@@ -1950,8 +1950,8 @@ spec:
               value: "40013"
             - name: IsStartAsync
               value: "true"
-            - name: GeneralServiceUrl
-              value: "http://general-service:40000"
+            - name: QueryServiceUrl
+              value: "http://query-service:40000"
             - name: AccountServiceUrl
               value: "http://account-service:40004"
             - name: TrackerServiceUrl
@@ -2080,7 +2080,7 @@ spec:
             - name: CorsPolicy
               value: "NpOnCorsPolicy"
             - name: InterServiceAllowedIdentities
-              value: "AccountService,GeneralService"
+              value: "AccountService,QueryService"
           volumeMounts:
             - name: dp-keys
               mountPath: /home/app/.aspnet

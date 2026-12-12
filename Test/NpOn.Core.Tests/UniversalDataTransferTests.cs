@@ -27,7 +27,7 @@ namespace NpOn.Core.Tests;
 
 #region Transfer Verification ReadModels
 
-public sealed class TransferMultiTypeRModel : NpOnBaseGrpcObject
+public sealed record TransferMultiTypeRModel : NpOnBaseGrpcObject
 {
     public int Id { get; set; }
     public long BigVal { get; set; }
@@ -61,7 +61,7 @@ public sealed class TransferMultiTypeRModel : NpOnBaseGrpcObject
     }
 }
 
-public sealed class AccSrvAccountTransferRModel : NpOnBaseGrpcObject
+public sealed record AccSrvAccountTransferRModel : NpOnBaseGrpcObject
 {
     public Guid Id { get; set; }
     public string? Username { get; set; }
@@ -1491,6 +1491,9 @@ public class UniversalDataTransferTests(ITestOutputHelper output)
 
         public EDb GetDbType() => dbType;
         public string? FactoryOptionCode => $"inmem:{dbType}";
+
+        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand) =>
+            ExecuteAsync(new NpOnDbCommand(dbType, npOnExecuteCommand.CommandText, npOnExecuteCommand.Parameters?.ToList() ?? []));
 
         public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
         {

@@ -4,8 +4,8 @@ This folder provides **Option 3B (Envoy Sidecar ServiceMesh)** with **TLS 1.3 mT
 
 ## Architecture
 
-- **Inbound (`:15443`)**: Envoy terminates TLS 1.3 mTLS, validates peer certificates against `/certs/ca.crt` and `spiffe://cluster.local/`, sets `x-forwarded-client-cert` (`SANITIZE_SET`, `URI` + `Subject` + `DNS`), and forwards HTTP/2 (`h2c`) to the local .NET service (`sso:14023`, `accountservice:40004`, `generalservice:40000`).
-- **Outbound (`:15004` AccountService, `:15000` GeneralService, `:15023` SSO)**: .NET services call their local Envoy sidecar over plaintext `h2c` (`AccountServiceUrl`, `GeneralServiceUrl`), and Envoy upgrades to TLS 1.3 mTLS targeting the peer Envoy's `:15443` with exact SPIFFE SAN pinning.
+- **Inbound (`:15443`)**: Envoy terminates TLS 1.3 mTLS, validates peer certificates against `/certs/ca.crt` and `spiffe://cluster.local/`, sets `x-forwarded-client-cert` (`SANITIZE_SET`, `URI` + `Subject` + `DNS`), and forwards HTTP/2 (`h2c`) to the local .NET service (`sso:14023`, `accountservice:40004`, `queryservice:40000`).
+- **Outbound (`:15004` AccountService, `:15000` QueryService, `:15023` SSO)**: .NET services call their local Envoy sidecar over plaintext `h2c` (`AccountServiceUrl`, `QueryServiceUrl`), and Envoy upgrades to TLS 1.3 mTLS targeting the peer Envoy's `:15443` with exact SPIFFE SAN pinning.
 - **.NET Services**: Run with `InterServiceAuthMode=ServiceMesh`, `InterServiceUseMTLS=false`, `InterServiceServiceMeshTrustDomain=cluster.local`, and `InterServiceTrustedProxyIps=127.0.0.1,::1,172.16.0.0/12,192.168.0.0/16` (zero per-RPC JWT generation or TLS handshake cost inside .NET).
 
 ## 1. Generate SPIFFE mTLS Certificates

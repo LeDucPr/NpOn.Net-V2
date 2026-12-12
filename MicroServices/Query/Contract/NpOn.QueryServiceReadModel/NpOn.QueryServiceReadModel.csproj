@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <RootNamespace>MicroServices.Query.Contract.NpOn.QueryServiceReadModel</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="NpOn.Core" />
+      <PackageReference Include="NpOn.Data.Abstractions" />
+      <PackageReference Include="NpOn.Data" />
+    </ItemGroup>
+
+</Project>

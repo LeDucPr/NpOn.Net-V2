@@ -1,0 +1,132 @@
+# ==============================================================================
+# QUERY SERVICE (Central Query Master) — Namespace: npon-apps
+# Internal ClusterIP: :40000 (gRPC HTTP/2), :40100 (HTTP/1.1 /metrics)
+# ==============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query-service
+  namespace: npon-apps
+  labels:
+    app: query-service
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: query-service
+  template:
+    metadata:
+      labels:
+        app: query-service
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: apps
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "40100"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: query-service
+          image: npon-v2-aiot-backend-queryservice:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 40000
+              name: grpc
+            - containerPort: 40100
+              name: metrics
+          env:
+            - name: App__Name
+              value: "QueryService"
+            - name: TrackerServiceName
+              value: "QueryService"
+            - name: ASPNETCORE_URLS
+              value: "http://+:40000"
+            - name: Host__Domain
+              value: "http://0.0.0.0"
+            - name: Host__Port
+              value: "40000"
+            - name: MetricsPort
+              value: "40100"
+            - name: App__IsStartAsync
+              value: "false"
+            - name: ServiceUrls__Query
+              value: "http://query-service.npon-apps.svc.cluster.local:40000"
+            - name: ServiceUrls__Account
+              value: "http://account-service.npon-apps.svc.cluster.local:40004"
+            - name: ServiceUrls__Tracker
+              value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
+            - name: Observability__Tracker__Enabled
+              value: "true"
+            - name: Observability__Tracker__CapturePayload
+              value: "true"
+            - name: Databases__Postgres__Enabled
+              value: "true"
+            - name: Databases__Postgres__ConnectionString
+              value: "Host=postgres.npon-data.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=general;"
+            - name: ConnectionString
+              value: "Host=postgres.npon-data.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=general;"
+            - name: Databases__Redis__Enabled
+              value: "true"
+            - name: Databases__Redis__ConnectionString
+              value: "dragonfly.npon-messaging.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+            - name: App__IsUseCachingExecutionQueryService
+              value: "true"
+            - name: InterService__AllowedIdentities
+              value: "SSO,AccountService,QueryService,TrackerService,QueryDeployCli"
+          envFrom:
+            - configMapRef:
+                name: npon-common-config
+            - secretRef:
+                name: npon-interservice-secret
+          volumeMounts:
+            - name: dp-keys
+              mountPath: /home/app/.aspnet
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 40100
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 40100
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2000m"
+              memory: "1Gi"
+      volumes:
+        - name: dp-keys
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: query-service
+  namespace: npon-apps
+  labels:
+    app: query-service
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: apps
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "40100"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: query-service
+  ports:
+    - name: grpc
+      port: 40000
+      targetPort: 40000
+    - name: metrics
+      port: 40100
+      targetPort: 40100

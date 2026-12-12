@@ -6,6 +6,9 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand;
 
+/// <summary>
+/// Abstract base record for all AccountService gRPC commands and queries.
+/// </summary>
 [ProtoContract]
 [ProtoInclude(100, typeof(AccountLoginQuery))]
 [ProtoInclude(200, typeof(AccountRefreshTokenQuery))]
@@ -28,13 +31,11 @@ namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand;
 [ProtoInclude(1900, typeof(AccountAddressAddOrChangeCommand))]
 [ProtoInclude(2000, typeof(AccountSyncFromOldSystemCommand))]
 [ProtoInclude(2100, typeof(AccountInfoGetByAccountIdsQuery))]
-
-public abstract class BaseAccountCommand : CommonAbsQuery
+public abstract record BaseAccountCommand : CommonAbsQuery
 {
     [ProtoMember(1)] public override bool Status { get; set; }
     [ProtoMember(2)] public override EErrorCode? ErrorCode { get; set; }
     [ProtoMember(3)] public override string? Object { get; set; }
     [ProtoMember(4)] public sealed override DateTime QueryUtcTime { get; init; } = DateTime.UtcNow;
     [ProtoMember(5)] public virtual string? ProcessUId { get; set; }
-    // [ProtoMember(6)] public string? LoginUId { get; set; }
 }

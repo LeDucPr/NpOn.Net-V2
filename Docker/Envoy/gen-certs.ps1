@@ -47,7 +47,7 @@ CN = NpOn-ServiceMesh
         $services = @(
             @{ Name = "sso"; Envoy = "envoy-sso" },
             @{ Name = "accountservice"; Envoy = "envoy-account" },
-            @{ Name = "generalservice"; Envoy = "envoy-general" }
+            @{ Name = "queryservice"; Envoy = "envoy-query" }
         )
 
         foreach ($svc in $services) {

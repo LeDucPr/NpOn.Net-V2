@@ -7,57 +7,72 @@ Kestrel:
   EndpointDefaults:
     Protocols: Http2
 
-AppName: SSO
-IsUseDataProtectionAutomaticKeyGeneration: true
+App:
+  Name: SSO
+  IsDevEnvironment: true
+  IsStartAsync: true
+  WorkerThreadMin: 2500
 
-# Inter-service authentication
-InterServiceAuthMode: "Jwt" # "Jwt" | "Mtls" | "ServiceMesh"
-InterServiceAllowedIdentities: "AccountService,GeneralService" # Explicit enum/SPIFFE whitelist
-GrpcMaxMessageSizeBytes: 31457280
-GrpcTimeoutSeconds: 60
-InterServiceServiceMeshTrustDomain: "cluster.local"
-InterServiceTrustedProxyIps: "127.0.0.1,::1"
-InterServiceServerSanHosts: "sso,localhost,127.0.0.1"
-InterServiceUseMTLS: true
-InterServiceAutoGenerateCertificates: true
-InterServiceCertificateValidityDays: 90
-InterServiceCertificateStoragePath: "/certs"
-InterServiceClientCertPath: "/certs/sso-client.pfx"
-InterServiceClientCertPassword: "NpOn_V2_Cert_Password"
-InterServiceServerCertPath: "/certs/sso-server.pfx"
-InterServiceServerCertPassword: "NpOn_V2_Cert_Password"
-InterServiceCACertPath: "/certs/ca.crt"
+Host:
+  Domain: "http://0.0.0.0"
+  Port: 14023
+  PublicGrpcPort: 15023
 
-# Fallback JWT (for gradual migration)
-InterServiceSecretKey: "NpOn-InterService-Secret-Key-2024-Change-In-Production"
-InterServiceTokenLifetimeMinutes: 60
-InterServiceKeyRotationMinutes: 360
+Cors:
+  Policy: NpOnCorsPolicy
+  Origins: "*,localhost:5000"
 
+Grpc:
+  StandardMode: true
+  EnableUnencrypted: true
+  MaxMessageSizeBytes: 31457280
+  TimeoutSeconds: 60
+  DnsRefreshIntervalSeconds: 60
+  KeepAlive:
+    PingDelaySeconds: 60
+    PingTimeoutSeconds: 30
 
-CookieDomain: ".npon_v2"
-CookieAuthenName: NpOn
-JwtTokensKey: "h987HG&H&G$T*h*8Yo8Y!&iy8ttg*I$%U_YhKJ$#uG8Q7T_G^87!G@H9QN87*tyh&H$uM!iy$G7_68Rf&$*hY97^8Hu_iYG8!67GFtfG87TG*&^tKioGTK"
+InterService:
+  AuthMode: "Jwt" # "Jwt" | "Mtls" | "ServiceMesh"
+  UseMtls: true
+  AllowedIdentities: "AccountService,QueryService" # Explicit enum/SPIFFE whitelist
+  ServiceMesh:
+    TrustDomain: "cluster.local"
+    TrustedProxyIps: "127.0.0.1,::1"
+  Certificate:
+    AutoGenerate: true
+    ValidityDays: 90
+    StoragePath: "/certs"
+    ServerSanHosts: "sso,localhost,127.0.0.1"
+    CaPath: "/certs/ca.crt"
+    Client:
+      Path: "/certs/sso-client.pfx"
+      Password: "NpOn_V2_Cert_Password"
+    Server:
+      Path: "/certs/sso-server.pfx"
+      Password: "NpOn_V2_Cert_Password"
+  Jwt:
+    SecretKey: "NpOn-InterService-Secret-Key-2024-Change-In-Production"
+    TokenLifetimeMinutes: 60
+    KeyRotationMinutes: 360
 
-IsStartAsync: true
-IsUseGrpcStandardMode: true
-IsUseEnableUnencryptedMode: true
-HostPort: 14023
-PublicGrpcHostPort: 15023
-HostDomain: "http://0.0.0.0"
-WorkerThreadMin: 2500
+Auth:
+  AutomaticKeyGeneration: true
+  DataProtection:
+    AutomaticKeyGeneration: true
+  Cookie:
+    Name: NpOn
+    Domain: ".npon_v2"
+  Jwt:
+    SigningKey: "h987HG&H&G$T*h*8Yo8Y!&iy8ttg*I$%U_YhKJ$#uG8Q7T_G^87!G@H9QN87*tyh&H$uM!iy$G7_68Rf&$*hY97^8Hu_iYG8!67GFtfG87TG*&^tKioGTK"
 
-CORS: "*,localhost:5000"
-CorsPolicy: NpOnCorsPolicy
+Observability:
+  MiddlewareLogger:
+    Enabled: true
+  Tracker:
+    Enabled: true
+    CapturePayload: true
 
-DnsResolverFactory: 60
-KeepAlivePingDelaySeconds: 60
-KeepAlivePingTimeoutSeconds: 30
-IsAutomaticKeyGeneration: true
-IsDevEnvironment: true
-
-IsUseMiddlewareLogger: true
-IsUseTrackerLogPipeline: true
-TrackerLogCapturePayload: true
-
-AccountServiceUrl: "http://localhost:40004"
-TrackerServiceUrl: "http://localhost:40003"
+ServiceUrls:
+  Account: "http://localhost:40004"
+  Tracker: "http://localhost:40003"

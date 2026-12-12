@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Data.Cassandra</PackageId>
+        <AssemblyName>NpOn.Data.Cassandra</AssemblyName>
+        <RootNamespace>NpOn.Data.Cassandra</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="CassandraCSharpDriver" />
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+        <PackageReference Include="Newtonsoft.Json" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data.Abstractions\NpOn.Data.Abstractions.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data\NpOn.Data.csproj" />
+    </ItemGroup>
+
+</Project>

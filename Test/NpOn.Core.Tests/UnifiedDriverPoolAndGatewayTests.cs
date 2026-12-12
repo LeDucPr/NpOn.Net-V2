@@ -14,7 +14,7 @@ using Common.Extensions.NpOn.ICommonDb.Connections;
 using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
 using Common.Extensions.NpOn.ICommonDb.DbResults.Grpc;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
+using Common.Infrastructures.DbFactories.NpOn.DuckDbFactory.FactoryResults;
 using Common.Infrastructures.NpOn.CassandraExtCm.Connections;
 using Common.Infrastructures.NpOn.ClickHouseExtCm.Connections;
 using Common.Infrastructures.NpOn.DuckDbExtCm.Connections;
@@ -1845,10 +1845,10 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         Assert.Equal(ZeroCount, boundedMutateMetrics.DoubleDisposeCount);
         Assert.Equal(ZeroCount, boundedMutateMetrics.ActiveOpenCount);
 
-        // 4. Real production GenericDbDriverFactory(EDb.DuckDb, DataSource=:memory:) checkout -> WithDatabaseType(EDb.Postgres) -> ReleaseConnectionAsync -> DisposeAsync
+        // 4. Real production DuckDbDriverFactory(DataSource=:memory:) checkout -> Reset(isResetParameters: true) -> ReleaseConnectionAsync -> DisposeAsync
         var duckOptions = new DuckDbConnectOptions();
         duckOptions.SetConnectionString("DataSource=:memory:");
-        var realFactory = new GenericDbDriverFactory(EDb.DuckDb, duckOptions, SingleCount);
+        var realFactory = new DuckDbDriverFactory(duckOptions, poolStore: null, SingleCount);
         Assert.Equal(EDbPoolStrategy.BoundedFactoryPool, realFactory.PoolStrategy);
 
         var realConn = await realFactory.GetConnectionAsync(CancellationToken.None);
@@ -1867,8 +1867,8 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         var realLeaseSemaphore = Assert.IsType<SemaphoreSlim>(realSemaphoreProp!.GetValue(realLeaseGen));
         Assert.Equal(ZeroCount, realLeaseSemaphore.CurrentCount);
 
-        realFactory.WithDatabaseType(EDb.Postgres);
-        Assert.Equal(EDbPoolStrategy.NativeDriverPool, realFactory.PoolStrategy);
+        await realFactory.Reset(isResetParameters: true);
+        Assert.Equal(EDbPoolStrategy.BoundedFactoryPool, realFactory.PoolStrategy);
 
         await realFactory.ReleaseConnectionAsync(realConn);
         Assert.False(realConn.Driver.IsValidSession);
@@ -1922,7 +1922,7 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         Assert.Equal(ZeroCount, singletonMutateMetrics.ActiveOpenCount);
 
         output.WriteLine(
-            "[PASS] BUG-T5-22 regression verified: ReleaseConnectionAsync routes by active lease ownership across Reset(isResetParameters: true) and WithDatabaseType(...) on NativeDriverPool, BoundedFactoryPool, MultiplexedSingleton, and real GenericDbDriverFactory(EDb.DuckDb) with 0 leaks and semaphore permit released.");
+            "[PASS] BUG-T5-22 regression verified: ReleaseConnectionAsync routes by active lease ownership across Reset(isResetParameters: true) and WithDatabaseType(...) on NativeDriverPool, BoundedFactoryPool, MultiplexedSingleton, and real DuckDbDriverFactory (Reset) with 0 leaks and semaphore permit released.");
     }
 
     #endregion
@@ -2398,7 +2398,7 @@ public class UnifiedDriverPoolAndGatewayTests(ITestOutputHelper output)
         }
     }
 
-    public sealed class RealSqlRowRModel : NpOnBaseGrpcObject
+    public sealed record RealSqlRowRModel : NpOnBaseGrpcObject
     {
         public int Id { get; set; }
         public string? DeviceName { get; set; }

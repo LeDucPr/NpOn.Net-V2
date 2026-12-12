@@ -37,34 +37,34 @@ spec:
             - containerPort: 15023
               name: public-grpc
           env:
-            - name: AppName
+            - name: App__Name
               value: "SSO"
             - name: TrackerServiceName
               value: "SSO"
-            - name: HostDomain
+            - name: Host__Domain
               value: "http://0.0.0.0"
-            - name: HostPort
+            - name: Host__Port
               value: "14023"
-            - name: PublicGrpcHostPort
+            - name: Host__PublicGrpcPort
               value: "15023"
-            - name: IsStartAsync
+            - name: App__IsStartAsync
               value: "true"
-            - name: AccountServiceUrl
+            - name: ServiceUrls__Account
               value: "http://account-service.npon-apps.svc.cluster.local:40004"
-            - name: GeneralServiceUrl
-              value: "http://general-service.npon-apps.svc.cluster.local:40000"
-            - name: TrackerServiceUrl
+            - name: ServiceUrls__Query
+              value: "http://query-service.npon-apps.svc.cluster.local:40000"
+            - name: ServiceUrls__Tracker
               value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
-            - name: IsUseTrackerLogPipeline
+            - name: Observability__Tracker__Enabled
               value: "true"
-            - name: TrackerLogCapturePayload
+            - name: Observability__Tracker__CapturePayload
               value: "true"
-            - name: CORS
+            - name: Cors__Origins
               value: "*,localhost:5000"
-            - name: CorsPolicy
+            - name: Cors__Policy
               value: "NpOnCorsPolicy"
-            - name: InterServiceAllowedIdentities
-              value: "AccountService,GeneralService"
+            - name: InterService__AllowedIdentities
+              value: "AccountService,QueryService"
           envFrom:
             - configMapRef:
                 name: npon-common-config

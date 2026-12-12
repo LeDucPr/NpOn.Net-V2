@@ -98,7 +98,7 @@ static_resources:
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 
-    - name: outbound_mtls_generalservice
+    - name: outbound_mtls_queryservice
       address:
         socket_address:
           address: 127.0.0.1
@@ -109,21 +109,21 @@ static_resources:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                stat_prefix: outbound_general_3b
+                stat_prefix: outbound_query_3b
                 http2_protocol_options: {}
                 request_timeout: 60s
                 stream_idle_timeout: 60s
                 route_config:
-                  name: general_route
+                  name: query_route
                   virtual_hosts:
-                    - name: general_service
+                    - name: query_service
                       domains: ["*"]
                       request_headers_to_remove: ["x-forwarded-client-cert"]
                       routes:
                         - match:
                             prefix: "/"
                           route:
-                            cluster: generalservice_mtls
+                            cluster: queryservice_mtls
                             timeout: 60s
                 http_filters:
                   - name: envoy.filters.http.router
@@ -187,7 +187,7 @@ static_resources:
                       address: accountservice
                       port_value: 15443
 
-    - name: generalservice_mtls
+    - name: queryservice_mtls
       type: STRICT_DNS
       lb_policy: ROUND_ROBIN
       typed_extension_protocol_options:
@@ -214,13 +214,13 @@ static_resources:
               match_typed_subject_alt_names:
                 - san_type: URI
                   matcher:
-                    exact: "spiffe://cluster.local/ns/default/sa/generalservice"
+                    exact: "spiffe://cluster.local/ns/default/sa/queryservice"
       load_assignment:
-        cluster_name: generalservice_mtls
+        cluster_name: queryservice_mtls
         endpoints:
           - lb_endpoints:
               - endpoint:
                   address:
                     socket_address:
-                      address: generalservice
+                      address: queryservice
                       port_value: 15443

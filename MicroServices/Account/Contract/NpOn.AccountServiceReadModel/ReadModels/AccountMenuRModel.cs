@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing a hierarchical navigation menu item.
+/// </summary>
 [ProtoContract]
-public class AccountMenuRModel : BaseAccountRModelFromGrpcTable
+public sealed record AccountMenuRModel : BaseAccountRModelFromGrpcTable
 {
     [ProtoMember(1)] public required Guid Id { get; set; }
     [ProtoMember(2)] public MenuItemType? Type { get; set; }

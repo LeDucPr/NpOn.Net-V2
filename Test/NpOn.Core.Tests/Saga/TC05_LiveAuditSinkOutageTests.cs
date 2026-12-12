@@ -103,17 +103,17 @@ public sealed class TC05_LiveAuditSinkOutageTests(ITestOutputHelper output)
         try
         {
             var togFactory = new ToggleFailurePostgresWrapper(unreachablePg, pg) { FailBinaryCopy = true };
+            var flushOptions = new SagaAuditFlushOptions
+            {
+                Enabled = false,
+                EnableClickHouseArchival = true,
+                ClickHouseFailOpen = false,
+                ClickHouseAuditTableName = chTable
+            };
             using var auditWorker = new SagaAuditFlushWorker(
                 auditChannel,
-                togFactory,
-                ch,
-                new SagaAuditFlushOptions
-                {
-                    Enabled = false,
-                    EnableClickHouseArchival = true,
-                    ClickHouseFailOpen = false,
-                    ClickHouseAuditTableName = chTable
-                });
+                [new PostgresSagaAuditSink(togFactory, flushOptions), new ClickHouseSagaAuditSink(ch, flushOptions)],
+                flushOptions);
 
             // 1. Business MERGE + Outbox succeeds (5 Inserted) while audit sink fails BinaryCopy -> 534 & RetryBufferCount == 5
             var inserts = ids.Select((id, i) => new Tc05OutageAuditEntity

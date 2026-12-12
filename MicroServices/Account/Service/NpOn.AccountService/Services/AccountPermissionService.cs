@@ -19,7 +19,7 @@ public class AccountPermissionService(
     IAccountGroupStorageAdapter accountGroupStorageAdapter,
     IPostgresFactoryWrapper baseRepository,
     ILogger<AccountPermissionService> logger
-) : CommonService(logger), IAccountPermissionService
+) : CommonService(logger), IAccountPermissionInternalService
 {
     public static bool HasEffectiveBasePermission(
         long accountPermissionMask,

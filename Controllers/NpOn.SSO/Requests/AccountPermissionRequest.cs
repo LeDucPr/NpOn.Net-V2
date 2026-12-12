@@ -2,32 +2,47 @@
 
 namespace Controllers.NpOn.SSO.Requests;
 
-public class AccountPermissionAddOrChangeRequest
+/// <summary>
+/// Request payload to add or update controller permission overrides for an account.
+/// </summary>
+public sealed record AccountPermissionAddOrChangeRequest
 {
     public required Guid AccountId { get; set; }
     public required AccountPermissionAddOrChangeControllerRequest[] Controllers { get; set; }
 }
 
-public class AccountPermissionAddOrChangeControllerRequest
+/// <summary>
+/// Controller override item inside <see cref="AccountPermissionAddOrChangeRequest"/>.
+/// </summary>
+public sealed record AccountPermissionAddOrChangeControllerRequest
 {
     public required string ControllerCode { get; set; }
     public EPermissionAccessController AccessPermission { get; set; }
 }
 
-public class AccountPermissionExceptionAddOrChangeManyRequest
+/// <summary>
+/// Request payload to apply controller permission overrides across multiple accounts and groups.
+/// </summary>
+public sealed record AccountPermissionExceptionAddOrChangeManyRequest
 {
     public Guid[]? AccountIds { get; set; }
     public Guid[]? GroupIds { get; set; }
     public AccountPermissionExceptionAddOrChangeManyControllerCodeRequest[]? Controllers { get; set; }
 }
 
-public class AccountPermissionExceptionAddOrChangeManyControllerCodeRequest
+/// <summary>
+/// Controller override entry inside <see cref="AccountPermissionExceptionAddOrChangeManyRequest"/>.
+/// </summary>
+public sealed record AccountPermissionExceptionAddOrChangeManyControllerCodeRequest
 {
     public required string ControllerCode { get; set; }
     public EPermissionAccessController AccessPermission { get; set; }
 }
 
-public class AccountSyncFromOldSystemRequest
+/// <summary>
+/// Request payload to migrate an account from a legacy authentication system.
+/// </summary>
+public sealed record AccountSyncFromOldSystemRequest
 {
     public required Guid AccountId { get; set; }
     public required string Md5HashPassword { get; set; }

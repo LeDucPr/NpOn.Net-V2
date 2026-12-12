@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 
+/// <summary>
+/// Command to register a new account.
+/// </summary>
 [ProtoContract]
-public class AccountSignupCommand : BaseAccountCommand
+public sealed record AccountSignupCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required string Email { get; set; }
     [ProtoMember(2)] public required string PhoneNumber { get; set; }
@@ -20,15 +23,21 @@ public class AccountSignupCommand : BaseAccountCommand
     [ProtoMember(12)] public string? AvatarUrl { get; set; }
 }
 
+/// <summary>
+/// Command to update account activation or lock status.
+/// </summary>
 [ProtoContract]
-public class AccountSetStatusCommand : BaseAccountCommand
+public sealed record AccountSetStatusCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required Guid AccountId{ get; set; }
     [ProtoMember(2)] public EAccountStatus AccountStatus { get; set; }
 }
 
+/// <summary>
+/// Command to update an account password hash.
+/// </summary>
 [ProtoContract]
-public class AccountChangePasswordCommand : BaseAccountCommand
+public sealed record AccountChangePasswordCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required Guid AccountId{ get; set; }
     [ProtoMember(3)] public required string NewPassword { get; set; }

@@ -3,7 +3,7 @@ kind: Kustomization
 namespace: npon-apps
 resources:
   - common-config-secret.yaml
-  - general-service.yaml
+  - query-service.yaml
   - tracker-service.yaml
   - account-service.yaml
   - sso-controller.yaml

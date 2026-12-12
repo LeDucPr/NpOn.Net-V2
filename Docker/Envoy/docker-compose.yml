@@ -25,12 +25,12 @@ services:
       - npon-envoy-mesh-net
     restart: unless-stopped
 
-  envoy-general:
+  envoy-query:
     image: envoyproxy/envoy:v1.31-latest
-    container_name: npon-envoy-general
+    container_name: npon-envoy-query
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     volumes:
-      - ./envoy.general.yaml:/etc/envoy/envoy.yaml:ro
+      - ./envoy.query.yaml:/etc/envoy/envoy.yaml:ro
       - ./certs:/certs:ro
     ports:
       - "17443:15443"

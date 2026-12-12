@@ -38,7 +38,7 @@ flowchart TD
     subgraph ContainerPublish ["Tầng 3: Đóng Gói & Quản Lý Kho Image (GHCR)"]
         Job2 --> DotNetPublish["dotnet publish -t:PublishContainer -c Release<br/>(Base: .NET 10 Chiseled Ubuntu siêu nhẹ)"]
         DotNetPublish --> Tagging["Gắn đồng thời 2 Tag:<br/>- 'latest' (Luôn là bản mới nhất)<br/>- 'sha-{commit_sha}' (Bản định danh duy nhất)"]
-        Tagging --> PushGHCR["Đẩy 3 Microservices lên GHCR:<br/>1. ghcr.io/{owner}/account-service<br/>2. ghcr.io/{owner}/general-service<br/>3. ghcr.io/{owner}/sso-controller"]
+        Tagging --> PushGHCR["Đẩy 3 Microservices lên GHCR:<br/>1. ghcr.io/{owner}/account-service<br/>2. ghcr.io/{owner}/query-service<br/>3. ghcr.io/{owner}/sso-controller"]
         
         PushGHCR --> Job3["Job 3: Prune Old Packages<br/>(actions/delete-package-versions@v5)"]
         Job3 --> RetainPolicy["🧹 CHÍNH SÁCH LƯU TRỮ TỐI GIẢN:<br/>Chỉ giữ lại:<br/>1. Bản 'latest' (Mới build)<br/>2. Đúng 1 bản liền kề trước đó (Rollback)<br/>Xóa sạch toàn bộ bản từ thứ 3 trở đi!"]
@@ -99,7 +99,7 @@ if: |
 ### 2.4 Chính Sách Quản Lý Image Tại GitHub Packages (`ghcr.io`)
 - **Tên Image chuẩn OCI**:
   - `ghcr.io/<repo-owner>/account-service`
-  - `ghcr.io/<repo-owner>/general-service`
+  - `ghcr.io/<repo-owner>/query-service`
   - `ghcr.io/<repo-owner>/sso-controller`
 - **Quy tắc Tag**:
   - Tag `latest`: Luôn trỏ tới phiên bản vừa build thành công mới nhất.

@@ -15,15 +15,17 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Net.Http.Headers;
 using Controllers.NpOn.SSO.InterfaceGrpcControllers;
-using NpOn.Protos.Account.V1;
+using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
+using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries;
+using MicroServices.Account.Service.NpOn.IAccountService;
 
 namespace Controllers.NpOn.SSO.Controllers;
 
 public class AccountController(
     ILogger<AccountController> logger,
     ContextService contextService,
-    AuthenticationProtoService.AuthenticationProtoServiceClient authenticationProtoClient,
-    AccountPermissionProtoService.AccountPermissionProtoServiceClient accountPermissionProtoClient
+    IAuthenticationService authenticationService,
+    IAccountPermissionService accountPermissionService
 ) : BaseSsoController(logger, contextService), IAccountGrpcController
 {
     private readonly ContextService _contextService = contextService;
@@ -42,24 +44,24 @@ public class AccountController(
                 return;
             }
 
-            var protoReq = new AccountSignupCommand
+            string? signupIp = _contextService.GetIp();
+            var command = new AccountSignupCommand
             {
-                AuthType = (int)request.AuthType,
+                AuthType = request.AuthType,
                 ClientId = _contextService.ClientId,
                 Email = request.Email.AsEmptyString(),
                 PhoneNumber = request.PhoneNumber.AsEmptyString(),
                 UserName = request.UserName.AsEmptyString(),
                 Password = PasswordSecurityMode.HashPassword(request.Password).AsEmptyString(),
-                LoginType = (int)ELoginType.Default,
+                LoginType = ELoginType.Default,
                 FullName = request.FullName.AsEmptyString(),
+                SignupIp = string.IsNullOrEmpty(signupIp) ? null : signupIp,
+                DeviceSignupInfo = request.DeviceInfo,
+                AuthenApplicationId = request.AppId,
+                AvatarUrl = request.AvatarUrl,
             };
-            var signupIp = _contextService.GetIp();
-            if (!string.IsNullOrEmpty(signupIp)) protoReq.SignupIp = signupIp;
-            if (request.DeviceInfo != null) protoReq.DeviceSignupInfo = request.DeviceInfo;
-            if (request.AppId != null) protoReq.AuthenApplicationId = request.AppId;
-            if (request.AvatarUrl != null) protoReq.AvatarUrl = request.AvatarUrl;
 
-            var signupResponse = await authenticationProtoClient.SignupAsync(protoReq);
+            var signupResponse = await authenticationService.Signup(command);
 
             if (!signupResponse.Status)
             {
@@ -84,11 +86,11 @@ public class AccountController(
     {
         return await ProcessRequest<string>(async (response) =>
         {
-            var signupResponse = await authenticationProtoClient.ChangeAccountStatusAsync(
+            var signupResponse = await authenticationService.ChangeAccountStatus(
                 new AccountSetStatusCommand
                 {
-                    AccountId = request.AccountId.ToString(),
-                    AccountStatus = (int)request.AccountStatus,
+                    AccountId = request.AccountId,
+                    AccountStatus = request.AccountStatus,
                 });
 
             if (!signupResponse.Status)
@@ -121,10 +123,10 @@ public class AccountController(
             string? newPassword = request.NewPassword;
             if (string.IsNullOrEmpty(newPassword))
                 newPassword = PasswordSecurityMode.GenerateSecurePassword();
-            var signupResponse = await authenticationProtoClient.ChangeAccountPasswordAsync(
+            var signupResponse = await authenticationService.ChangeAccountPassword(
                 new AccountChangePasswordCommand
                 {
-                    AccountId = request.AccountId.ToString(),
+                    AccountId = request.AccountId,
                     NewPassword = PasswordSecurityMode.HashPassword(newPassword).AsEmptyString(),
                 });
 
@@ -156,23 +158,23 @@ public class AccountController(
 
             bool isUseMultiDevice = !string.IsNullOrWhiteSpace(request.DeviceInfo) &&
                                     request.AuthType == EAuthentication.WebApp;
-            var protoQuery = new AccountLoginQuery
+            string? ip = _contextService.GetIp();
+            var query = new AccountLoginQuery
             {
                 ClientId = _contextService.ClientId,
                 Password = request.Password.AsEmptyString(),
-                AuthType = (int)request.AuthType,
-                IsEnableMultiDevice = isUseMultiDevice
+                AuthType = request.AuthType,
+                IsEnableMultiDevice = isUseMultiDevice,
+                Email = request.Email,
+                PhoneNumber = request.PhoneNumber,
+                UserName = request.UserName,
+                DeviceLoginInfo = request.DeviceInfo,
+                LoginType = request.LoginType ?? ELoginType.Default,
+                Ip = string.IsNullOrEmpty(ip) ? null : ip,
+                AuthenApplicationId = request.AppId,
             };
-            if (request.Email != null) protoQuery.Email = request.Email;
-            if (request.PhoneNumber != null) protoQuery.PhoneNumber = request.PhoneNumber;
-            if (request.UserName != null) protoQuery.UserName = request.UserName;
-            if (request.DeviceInfo != null) protoQuery.DeviceLoginInfo = request.DeviceInfo;
-            if (request.LoginType.HasValue) protoQuery.LoginType = (int)request.LoginType.Value;
-            var ip = _contextService.GetIp();
-            if (!string.IsNullOrEmpty(ip)) protoQuery.Ip = ip;
-            if (request.AppId != null) protoQuery.AuthenApplicationId = request.AppId;
 
-            var accountLoginResponse = await authenticationProtoClient.LoginAsync(protoQuery);
+            var accountLoginResponse = await authenticationService.Login(query);
             if (!accountLoginResponse.Status)
             {
                 response.SetFail(accountLoginResponse.ErrorMessages);
@@ -235,17 +237,17 @@ public class AccountController(
                 return;
             }
 
-            var protoQuery = new AccountRefreshTokenQuery
+            var query = new AccountRefreshTokenQuery
             {
                 RefreshToken = request.RefreshToken,
-                AuthType = (int)request.AuthType,
+                AuthType = request.AuthType,
                 SessionId = sessionId,
-                ProcessUid = uid,
+                ProcessUId = uid,
+                DeviceInfo = request.DeviceInfo,
+                LoginType = request.LoginType,
             };
-            if (request.DeviceInfo != null) protoQuery.DeviceInfo = request.DeviceInfo;
-            if (request.LoginType.HasValue) protoQuery.LoginType = (int)request.LoginType.Value;
 
-            var accountLoginResponse = await authenticationProtoClient.RefreshTokenAsync(protoQuery);
+            var accountLoginResponse = await authenticationService.RefreshToken(query);
             if (!accountLoginResponse.Status)
             {
                 response.SetFail(accountLoginResponse.ErrorMessages);
@@ -272,14 +274,13 @@ public class AccountController(
     {
         return await ProcessRequest<string>(async (response) =>
         {
-            var protoQuery = new AccountLogoutQuery
+            var query = new AccountLogoutQuery
             {
                 SessionId = _contextService.GetSessionKey().AsDefaultString(),
+                ProcessUId = _contextService.GetAccountIdAsString(),
             };
-            var uid = _contextService.GetAccountIdAsString();
-            if (uid != null) protoQuery.ProcessUid = uid;
 
-            var logoutResponse = await authenticationProtoClient.LogOutAsync(protoQuery);
+            var logoutResponse = await authenticationService.LogOut(query);
 
             response.Data = logoutResponse.Status ? "Logout successful" : "Logout fail";
             if (!logoutResponse.Status)
@@ -308,19 +309,17 @@ public class AccountController(
                 return;
             }
 
-            var protoReq = new AccountPermissionExceptionsAddOrChangeCommand();
-            foreach (var controller in request.Controllers)
-            {
-                protoReq.Items.Add(new AccountPermissionExceptionAddOrChangeCommand
+            var commands = request.Controllers
+                .Select(controller => new AccountPermissionExceptionAddOrChangeCommand
                 {
-                    AccountId = request.AccountId.ToString(),
+                    AccountId = request.AccountId,
                     ControllerCode = controller.ControllerCode,
-                    AccessPermission = (int)controller.AccessPermission,
-                });
-            }
+                    AccessPermission = controller.AccessPermission,
+                })
+                .ToArray();
 
             var addOrChangePermissionResponse =
-                await accountPermissionProtoClient.AddOrChangeAccountPermissionExceptionAsync(protoReq);
+                await accountPermissionService.AddOrChangeAccountPermissionException(commands);
 
             response.Data = addOrChangePermissionResponse.Status
                 ? "Change Permission successful"
@@ -350,25 +349,21 @@ public class AccountController(
                 return;
             }
 
-            var protoReq = new AccountPermissionExceptionAddOrChangeManyCommand();
-            if (request.AccountIds is { Length: > 0 })
-                protoReq.AccountIds.AddRange(request.AccountIds.Select(x => x.ToString()));
-            if (request.GroupIds is { Length: > 0 })
-                protoReq.GroupIds.AddRange(request.GroupIds.Select(x => x.ToString()));
-            if (request.Controllers is { Length: > 0 })
+            var command = new AccountPermissionExceptionAddOrChangeManyCommand
             {
-                foreach (var c in request.Controllers)
-                {
-                    protoReq.ControllerComponents.Add(new AccountPermissionExceptionAddOrChangeManyControllerCodeCommand
+                AccountIds = request.AccountIds,
+                GroupIds = request.GroupIds,
+                ControllerComponents = request.Controllers?
+                    .Select(c => new AccountPermissionExceptionAddOrChangeManyControllerCodeCommand
                     {
                         ControllerCode = c.ControllerCode,
-                        AccessPermission = (int)c.AccessPermission,
-                    });
-                }
-            }
+                        AccessPermission = c.AccessPermission,
+                    })
+                    .ToArray(),
+            };
 
             var addOrChangePermissionResponse =
-                await accountPermissionProtoClient.AddOrChangeManyAccountPermissionExceptionAsync(protoReq);
+                await accountPermissionService.AddOrChangeManyAccountPermissionException(command);
 
             response.Data = addOrChangePermissionResponse.Status
                 ? "Change Permission successful"

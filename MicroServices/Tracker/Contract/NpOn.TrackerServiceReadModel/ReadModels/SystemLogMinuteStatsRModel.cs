@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Tracker.Contract.NpOn.TrackerServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing aggregated per-minute log statistics from <c>mv_system_log_1m_stats</c>.
+/// </summary>
 [ProtoContract]
-public class SystemLogMinuteStatsRModel : BaseTrackerRModelFromGrpcTable
+public sealed record SystemLogMinuteStatsRModel : BaseTrackerRModelFromGrpcTable
 {
     [ProtoMember(1)] public DateTime BucketMinute { get; set; }
     [ProtoMember(2)] public ETrackerSeverityBucket SeverityBucket { get; set; }

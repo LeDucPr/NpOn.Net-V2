@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 
+/// <summary>
+/// Command to create or update account profile and default address details.
+/// </summary>
 [ProtoContract]
-public class AccountInfoAddOrChangeCommand : BaseAccountCommand
+public sealed record AccountInfoAddOrChangeCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required string AccountId { get; set; } // acc_srv_account_id ?
     [ProtoMember(6)] public string? FullName { get; set; } // Personal info: Full name

@@ -89,7 +89,7 @@ public sealed class SagaFluentBuilderAndScopeTests
     public void BuildAdvisoryLockCommand_ShouldUse64BitHashInsteadOf32BitHashtext()
     {
         var cmd = Assert.IsAssignableFrom<INpOnDbCommand>(
-            SagaOptimisticConcurrencyExecutor.BuildAdvisoryLockCommand("acc_srv_account:123"));
+            PostgresSagaOccExtensions.BuildAdvisoryLockCommand("acc_srv_account:123"));
         Assert.Contains("pg_advisory_xact_lock", cmd.CommandText, StringComparison.Ordinal);
         Assert.DoesNotContain("hashtext", cmd.CommandText, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(cmd.Parameters);

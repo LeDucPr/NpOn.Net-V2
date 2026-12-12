@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 
+/// <summary>
+/// Command to register or update a controller endpoint permission definition.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionControllerAddOrChangeCommand : BaseAccountCommand
+public sealed record AccountPermissionControllerAddOrChangeCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required string HostCode { get; set; }
     [ProtoMember(2)] public required Guid VersionId { get; set; }
@@ -15,23 +18,32 @@ public class AccountPermissionControllerAddOrChangeCommand : BaseAccountCommand
     [ProtoMember(6)] public EPermission? RequiredPermission { get; set; }
 }
 
+/// <summary>
+/// Command to purge obsolete controller permission entries for a host and version.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionControllerDeleteByHostCodeAndVersionIdCommand : BaseAccountCommand
+public sealed record AccountPermissionControllerDeleteByHostCodeAndVersionIdCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required string HostCode { get; set; }
     [ProtoMember(2)] public required Guid VersionId { get; set; }
 }
 
+/// <summary>
+/// Command to add or update an explicit controller permission override for an account.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionExceptionAddOrChangeCommand : BaseAccountCommand
+public sealed record AccountPermissionExceptionAddOrChangeCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required Guid AccountId { get; set; }
     [ProtoMember(2)] public required string ControllerCode { get; set; }
     [ProtoMember(3)] public EPermissionAccessController AccessPermission { get; set; }
 }
 
+/// <summary>
+/// Command to apply permission overrides across multiple accounts and groups.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionExceptionAddOrChangeManyCommand : BaseAccountCommand
+public sealed record AccountPermissionExceptionAddOrChangeManyCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public Guid[]? AccountIds { get; set; }
     [ProtoMember(2)] public Guid[]? GroupIds { get; set; }
@@ -40,15 +52,21 @@ public class AccountPermissionExceptionAddOrChangeManyCommand : BaseAccountComma
     public AccountPermissionExceptionAddOrChangeManyControllerCodeCommand[]? ControllerComponents { get; set; }
 }
 
+/// <summary>
+/// Controller override entry used inside <see cref="AccountPermissionExceptionAddOrChangeManyCommand"/>.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionExceptionAddOrChangeManyControllerCodeCommand
+public sealed record AccountPermissionExceptionAddOrChangeManyControllerCodeCommand
 {
     [ProtoMember(1)] public required string ControllerCode { get; set; }
     [ProtoMember(2)] public EPermissionAccessController AccessPermission { get; set; }
 }
 
+/// <summary>
+/// Command to synchronize an account, profile, and address from a legacy system.
+/// </summary>
 [ProtoContract]
-public class AccountSyncFromOldSystemCommand : BaseAccountCommand
+public sealed record AccountSyncFromOldSystemCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required Guid AccountId { get; set; }
     [ProtoMember(2)] public required string UserName { get; set; }

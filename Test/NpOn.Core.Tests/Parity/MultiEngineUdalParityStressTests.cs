@@ -19,8 +19,8 @@ using Common.Extensions.NpOn.Saga;
 using Common.Infrastructures.DbFactories.NpOn.CassandraFactory;
 using Common.Infrastructures.DbFactories.NpOn.ClickHouseFactory;
 using Common.Infrastructures.DbFactories.NpOn.DuckDbFactory;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
+using Common.Infrastructures.DbFactories.NpOn.SqliteFactory;
+using Common.Infrastructures.DbFactories.NpOn.SqliteFactory.FactoryResults;
 using Common.Infrastructures.DbFactories.NpOn.MongoDbFactory;
 using Common.Infrastructures.DbFactories.NpOn.MssqlFactory;
 using Common.Infrastructures.DbFactories.NpOn.MySqlFactory;
@@ -43,7 +43,7 @@ namespace NpOn.Core.Tests.Parity;
 [Collection("DriverGcBenchmarks")]
 public sealed class MultiEngineUdalParityStressTests(ITestOutputHelper output)
 {
-    public sealed class StressReadModel : NpOnBaseGrpcObject
+    public sealed record StressReadModel : NpOnBaseGrpcObject
     {
         public Guid Id { get; set; }
         public string? Label { get; set; }
@@ -92,10 +92,10 @@ public sealed class MultiEngineUdalParityStressTests(ITestOutputHelper output)
         var duck = new DuckDbFactoryWrapper("DataSource=:memory:", isUseCaching: false);
         var mongo = new MongoDbFactoryWrapper("mongodb://localhost:27017", "np_on_db", isUseCaching: false);
 
-        // Plus GenericDbDriverFactory for SQLite (#9) & ClickHouse/MySQL/etc. (10th engine verified via EDb)
+        // Plus SqliteDriverFactory for SQLite (#9) & ClickHouse/MySQL/etc. (10th engine verified via EDb)
         var sqliteOpt = new SqliteConnectOptions();
         sqliteOpt.SetConnectionString("Data Source=:memory:");
-        var sqliteFactory = new GenericDbDriverFactory(EDb.Sqlite, sqliteOpt, connectionNumber: 1);
+        var sqliteFactory = new SqliteDriverFactory(sqliteOpt, connectionNumber: 1);
 
         Assert.True(EDb.Postgres.IsValid());
         Assert.True(EDb.YugaBytePg.IsValid());
@@ -217,7 +217,7 @@ public sealed class MultiEngineUdalParityStressTests(ITestOutputHelper output)
                 .SetJournalMode(ESqliteJournalMode.Wal)
                 .SetBusyTimeoutMs(5000);
             sqliteOpt.SetConnectionString($"Data Source={sqlitePath};Pooling=False;");
-            var sqlite = new GenericDbFactoryWrapper(sqliteOpt, EDb.Sqlite, connectionNumber: 4, isUseCaching: false);
+            var sqlite = new SqliteFactoryWrapper(sqliteOpt, connectionNumber: 4, isUseCaching: false);
 
             await sqlite.ExecuteAsync("CREATE TABLE stress_sqlite (id TEXT PRIMARY KEY, label TEXT NOT NULL, version_id INTEGER NOT NULL);", []);
 
@@ -518,6 +518,7 @@ public sealed class MultiEngineUdalParityStressTests(ITestOutputHelper output)
     {
         public string? FactoryOptionCode => $"partial-fail:{dbType}";
         public EDb GetDbType() => dbType;
+        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => throw new NotImplementedException();
         public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();

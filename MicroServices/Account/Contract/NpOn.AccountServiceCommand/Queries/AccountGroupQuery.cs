@@ -2,8 +2,11 @@
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries;
 
+/// <summary>
+/// Query to search account groups with pagination filters.
+/// </summary>
 [ProtoContract]
-public class AccountGroupSearchQuery : BaseAccountCommand
+public sealed record AccountGroupSearchQuery : BaseAccountCommand
 {
     [ProtoMember(1)] public string? Keyword { get; set; }
     [ProtoMember(2)] public string? Leader { get; set; }

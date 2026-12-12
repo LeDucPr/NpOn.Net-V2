@@ -104,7 +104,7 @@ data:
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 
-        - name: outbound_mtls_generalservice
+        - name: outbound_mtls_queryservice
           address:
             socket_address:
               address: 127.0.0.1
@@ -115,21 +115,21 @@ data:
                 - name: envoy.filters.network.http_connection_manager
                   typed_config:
                     "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                    stat_prefix: outbound_general_3b
+                    stat_prefix: outbound_query_3b
                     http2_protocol_options: {}
                     request_timeout: 60s
                     stream_idle_timeout: 60s
                     route_config:
-                      name: general_route
+                      name: query_route
                       virtual_hosts:
-                        - name: general_service
+                        - name: query_service
                           domains: ["*"]
                           request_headers_to_remove: ["x-forwarded-client-cert"]
                           routes:
                             - match:
                                 prefix: "/"
                               route:
-                                cluster: generalservice_mtls
+                                cluster: queryservice_mtls
                                 timeout: 60s
                     http_filters:
                       - name: envoy.filters.http.router
@@ -245,7 +245,7 @@ data:
                           address: account-service.npon-v2.svc.cluster.local
                           port_value: 15443
 
-        - name: generalservice_mtls
+        - name: queryservice_mtls
           type: STRICT_DNS
           lb_policy: ROUND_ROBIN
           typed_extension_protocol_options:
@@ -271,15 +271,15 @@ data:
                   match_typed_subject_alt_names:
                     - san_type: URI
                       matcher:
-                        exact: "spiffe://cluster.local/ns/npon-v2/sa/general-service"
+                        exact: "spiffe://cluster.local/ns/npon-v2/sa/query-service"
           load_assignment:
-            cluster_name: generalservice_mtls
+            cluster_name: queryservice_mtls
             endpoints:
               - lb_endpoints:
                   - endpoint:
                       address:
                         socket_address:
-                          address: general-service.npon-v2.svc.cluster.local
+                          address: query-service.npon-v2.svc.cluster.local
                           port_value: 15443
 
   envoy-account.yaml: |
@@ -350,7 +350,7 @@ data:
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 
-        - name: outbound_mtls_generalservice
+        - name: outbound_mtls_queryservice
           address:
             socket_address:
               address: 127.0.0.1
@@ -361,21 +361,21 @@ data:
                 - name: envoy.filters.network.http_connection_manager
                   typed_config:
                     "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                    stat_prefix: outbound_general_3b
+                    stat_prefix: outbound_query_3b
                     http2_protocol_options: {}
                     request_timeout: 60s
                     stream_idle_timeout: 60s
                     route_config:
-                      name: general_route
+                      name: query_route
                       virtual_hosts:
-                        - name: general_service
+                        - name: query_service
                           domains: ["*"]
                           request_headers_to_remove: ["x-forwarded-client-cert"]
                           routes:
                             - match:
                                 prefix: "/"
                               route:
-                                cluster: generalservice_mtls
+                                cluster: queryservice_mtls
                                 timeout: 60s
                     http_filters:
                       - name: envoy.filters.http.router
@@ -454,7 +454,7 @@ data:
                           address: 127.0.0.1
                           port_value: 40004
 
-        - name: generalservice_mtls
+        - name: queryservice_mtls
           type: STRICT_DNS
           lb_policy: ROUND_ROBIN
           typed_extension_protocol_options:
@@ -480,18 +480,18 @@ data:
                   match_typed_subject_alt_names:
                     - san_type: URI
                       matcher:
-                        exact: "spiffe://cluster.local/ns/npon-v2/sa/general-service"
+                        exact: "spiffe://cluster.local/ns/npon-v2/sa/query-service"
           load_assignment:
-            cluster_name: generalservice_mtls
+            cluster_name: queryservice_mtls
             endpoints:
               - lb_endpoints:
                   - endpoint:
                       address:
                         socket_address:
-                          address: general-service.npon-v2.svc.cluster.local
+                          address: query-service.npon-v2.svc.cluster.local
                           port_value: 15443
 
-  envoy-general.yaml: |
+  envoy-query.yaml: |
     admin:
       address:
         socket_address:
@@ -531,7 +531,7 @@ data:
                 - name: envoy.filters.network.http_connection_manager
                   typed_config:
                     "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                    stat_prefix: inbound_general_3b
+                    stat_prefix: inbound_query_3b
                     http2_protocol_options: {}
                     use_remote_address: true
                     xff_num_trusted_hops: 0
@@ -543,9 +543,9 @@ data:
                       subject: true
                       dns: true
                     route_config:
-                      name: local_general_route
+                      name: local_query_route
                       virtual_hosts:
-                        - name: local_general
+                        - name: local_query
                           domains: ["*"]
                           routes:
                             - match:
@@ -602,12 +602,12 @@ data:
                 - name: envoy.filters.network.http_connection_manager
                   typed_config:
                     "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                    stat_prefix: healthz_general_3b
+                    stat_prefix: healthz_query_3b
                     request_timeout: 5s
                     route_config:
-                      name: healthz_general_route
+                      name: healthz_query_route
                       virtual_hosts:
-                        - name: healthz_general
+                        - name: healthz_query
                           domains: ["*"]
                           routes:
                             - match:

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Messaging.Mqtt</PackageId>
+        <AssemblyName>NpOn.Messaging.Mqtt</AssemblyName>
+        <RootNamespace>Common.Infrastructures.NpOn.MqttExtCm</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+        <PackageReference Include="MQTTnet" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data.Abstractions\NpOn.Data.Abstractions.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data\NpOn.Data.csproj" />
+        <ProjectReference Include="..\NpOn.Messaging.Abstractions\NpOn.Messaging.Abstractions.csproj" />
+    </ItemGroup>
+
+</Project>

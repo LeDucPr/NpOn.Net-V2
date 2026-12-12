@@ -29,11 +29,13 @@ spec:
         - protocol: TCP
           port: 5432   # PostgreSQL
         - protocol: TCP
+          port: 5433   # YugabyteDB YSQL
+        - protocol: TCP
           port: 8123   # ClickHouse HTTP
         - protocol: TCP
           port: 9000   # ClickHouse Native
         - protocol: TCP
-          port: 9042   # ScyllaDB CQL
+          port: 9042   # ScyllaDB / YugabyteDB CQL
         - protocol: TCP
           port: 19042  # ScyllaDB shard-aware CQL
         - protocol: TCP
@@ -47,13 +49,17 @@ spec:
               npon.tier: observability
       ports:
         - protocol: TCP
+          port: 7000   # YugabyteDB Master Prometheus metrics
+        - protocol: TCP
           port: 8123   # ClickHouse HTTP
         - protocol: TCP
-          port: 9000   # ClickHouse Native (Grafana)
+          port: 9000   # ClickHouse Native (Grafana) / YugabyteDB TServer metrics
         - protocol: TCP
           port: 9363   # ClickHouse Prometheus exporter
         - protocol: TCP
           port: 9180   # ScyllaDB Prometheus exporter
+        - protocol: TCP
+          port: 13000  # YugabyteDB YSQL Prometheus metrics
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -133,7 +139,7 @@ spec:
         - podSelector: {}
       ports:
         - protocol: TCP
-          port: 40000  # GeneralService gRPC
+          port: 40000  # QueryService gRPC
         - protocol: TCP
           port: 40003  # TrackerService gRPC
         - protocol: TCP
@@ -151,7 +157,7 @@ spec:
         - protocol: TCP
           port: 40013  # TrackerService /metrics
         - protocol: TCP
-          port: 40100  # GeneralService /metrics
+          port: 40100  # QueryService /metrics
         - protocol: TCP
           port: 40104  # AccountService /metrics
 ---

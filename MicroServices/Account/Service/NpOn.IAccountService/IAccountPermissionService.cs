@@ -27,7 +27,14 @@ public interface IAccountPermissionService
     [OperationContract]
     Task<CommonResponse<bool>> AddOrChangeManyAccountPermissionException(
         AccountPermissionExceptionAddOrChangeManyCommand command);
+}
 
+/// <summary>
+/// In-process AccountService permission operations used by <c>AuthenticationService</c>
+/// (intentionally excluded from the gRPC <see cref="IAccountPermissionService"/> <c>[ServiceContract]</c>).
+/// </summary>
+public interface IAccountPermissionInternalService : IAccountPermissionService
+{
     Task<CommonResponse<AccountPermissionExceptionCacheState?>> HealAndRefreshPermissionState(string accountId);
 
     Task<CommonResponse<AccountPermissionControllerRModel?>> GetPermissionControllerByCode(string controllerCode);

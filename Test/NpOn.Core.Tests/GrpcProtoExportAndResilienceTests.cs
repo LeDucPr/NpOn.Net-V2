@@ -1,3 +1,8 @@
+using Common.Applications.ApplicationsExtensions.NpOn.AddGrpcAppExtUse;
+using Controllers.NpOn.SSO.InterfaceGrpcControllers;
+using MicroServices.Account.Service.NpOn.IAccountService;
+using MicroServices.Query.Service.NpOn.IQueryService;
+using MicroServices.Tracker.Service.NpOn.ITrackerService;
 using Microsoft.Extensions.Logging.Abstractions;
 using NpOn.CommonGrpcCall;
 using Xunit;
@@ -6,7 +11,8 @@ namespace NpOn.Core.Tests;
 
 /// <summary>
 /// Unit tests for Proto3 universal schema export and Resilient gRPC DI options:
-/// 1. Verifies generation of standalone Google Proto3 schemas (no BCL dependency, snake_case fields).
+/// 1. Verifies automatic generation of standalone Google Proto3 schemas (no BCL dependency, snake_case fields)
+///    directly from all Code-First [ServiceContract] interfaces via AutoGenerateGrpcProtoExtensions.
 /// 2. Verifies ResilientGrpcClientOptions: Graceful Degradation and Saga Outbox fallback on RPC failure.
 /// </summary>
 public class GrpcProtoExportAndResilienceTests
@@ -29,8 +35,8 @@ service AccountInfoService {
    rpc AccountInfoGetByAccountId (AccountInfoGetByAccountIdQuery) returns (AccountInfoResponse);
 }";
 
-        // Act: Sanitize using our enterprise regex pipeline
-        string proto3Schema = ExportHelper.SanitizeSchema(rawSchema);
+        // Act: Sanitize using production AutoGenerateGrpcProtoExtensions pipeline
+        string proto3Schema = AutoGenerateGrpcProtoExtensions.SanitizeSchemaForUniversalCompatibility(rawSchema);
 
         // Assert: Ensure Proto3 syntax and clean universal types
         Assert.Contains("syntax = \"proto3\";", proto3Schema);
@@ -41,12 +47,45 @@ service AccountInfoService {
         Assert.Contains("string client_id = 3;", proto3Schema);
         Assert.Contains("string account_id = 1;", proto3Schema);
 
-        // Export to root proto/ directory for developer & multi-language inspection
-        string protoDir = Path.Combine(Directory.GetCurrentDirectory(), "proto", "account");
-        Directory.CreateDirectory(protoDir);
-        File.WriteAllText(Path.Combine(protoDir, "IAccountInfoService.proto"), proto3Schema);
+        // Act: Auto-export ALL real Code-First [ServiceContract] interfaces across SSO, Account, Query, and Tracker
+        string protoDir = Path.Combine(Directory.GetCurrentDirectory(), "proto");
+        IReadOnlyList<string> exportedFiles = AutoGenerateGrpcProtoExtensions.ExportStandaloneProtoFiles(
+            protoDir,
+            typeof(IAccountGrpcController).Assembly,
+            typeof(IAuthenticationService).Assembly,
+            typeof(IFldMasterService).Assembly,
+            typeof(ITrackerLogService).Assembly);
 
-        Assert.True(File.Exists(Path.Combine(protoDir, "IAccountInfoService.proto")));
+        // Assert: All 7 Code-First gRPC service contracts exported as standalone Proto3 schemas
+        string[] expectedContractFiles =
+        [
+            "IAccountGrpcController.proto",
+            "IAuthenticationService.proto",
+            "IAccountInfoService.proto",
+            "IAccountGroupService.proto",
+            "IAccountPermissionService.proto",
+            "IFldMasterService.proto",
+            "ITrackerLogService.proto"
+        ];
+
+        Assert.True(exportedFiles.Count >= expectedContractFiles.Length,
+            $"Expected at least {expectedContractFiles.Length} exported .proto files, got {exportedFiles.Count}.");
+
+        foreach (string expectedFileName in expectedContractFiles)
+        {
+            string? match = exportedFiles.FirstOrDefault(
+                p => string.Equals(Path.GetFileName(p), expectedFileName, StringComparison.OrdinalIgnoreCase));
+            Assert.False(string.IsNullOrEmpty(match), $"Missing auto-exported proto file '{expectedFileName}'.");
+            Assert.True(File.Exists(match!), $"Exported proto file does not exist on disk: '{match}'.");
+
+            string content = File.ReadAllText(match!);
+            Assert.Contains("syntax = \"proto3\";", content, StringComparison.Ordinal);
+            Assert.DoesNotContain("import \"protobuf-net/bcl.proto\";", content, StringComparison.Ordinal);
+            Assert.DoesNotContain("bcl.DateTime", content, StringComparison.Ordinal);
+            Assert.DoesNotContain("bcl.Guid", content, StringComparison.Ordinal);
+            Assert.Contains("service ", content, StringComparison.Ordinal);
+            Assert.Contains("rpc ", content, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -118,44 +157,9 @@ service AccountInfoService {
         Assert.True(options.AllowGracefulDegradation);
 
         // Simulate failure trigger directly
-        options.OnSagaOutboxRecorded?.Invoke("GeneralService", "GetMetadata", "{}");
+        options.OnSagaOutboxRecorded?.Invoke("QueryService", "GetMetadata", "{}");
 
         Assert.True(outboxFallbackCalled);
-        Assert.Equal("GeneralService", recordedService);
-    }
-
-    private static class ExportHelper
-    {
-        public static string SanitizeSchema(string schema)
-        {
-            if (string.IsNullOrWhiteSpace(schema)) return schema;
-
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"^\s*import\s+""[^""]+"";\s*", "", System.Text.RegularExpressions.RegexOptions.Multiline);
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"(\.)?bcl\.DateTime\b", "string", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"(\.)?bcl\.Guid\b", "string", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"(\.)?bcl\.Decimal\b", "string", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"(\.)?bcl\.TimeSpan\b", "string", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"(\.)?bcl\.NetObjectProxy\b", "bytes", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"\s*//\s*default value could not be applied[^\n]*", "");
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"\s*//\s*proto3 requires a zero value[^\n]*", "");
-
-            // Lowercase package
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"^package\s+([a-zA-Z0-9_.]+)\s*;", match =>
-                $"package {match.Groups[1].Value.ToLower()};", System.Text.RegularExpressions.RegexOptions.Multiline);
-
-            // Snake case fields
-            schema = System.Text.RegularExpressions.Regex.Replace(schema, @"^\s*(repeated\s+)?([a-zA-Z0-9_]+)\s+([A-Z][a-zA-Z0-9_]*)\s*=\s*(\d+)\s*;",
-                match =>
-                {
-                    string repeated = match.Groups[1].Value;
-                    string type = match.Groups[2].Value.Trim();
-                    string fieldName = match.Groups[3].Value;
-                    string number = match.Groups[4].Value;
-                    string snake = System.Text.RegularExpressions.Regex.Replace(fieldName, @"([a-z0-9])([A-Z])", "$1_$2").ToLower();
-                    return $"  {repeated}{type} {snake} = {number};";
-                }, System.Text.RegularExpressions.RegexOptions.Multiline);
-
-            return schema.Trim();
-        }
+        Assert.Equal("QueryService", recordedService);
     }
 }

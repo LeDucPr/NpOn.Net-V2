@@ -33,9 +33,9 @@ using Common.Infrastructures.NpOn.RabbitMqExtMs.Generics;
 using Common.Infrastructures.NpOn.ZeroMqExtCm.TwoWay;
 using Controllers.NpOn.SSO.Controllers;
 using Controllers.NpOn.SSO.InterfaceGrpcControllers;
+using Controllers.NpOn.SSO.Security;
 using Controllers.NpOn.SSO.OutputModels;
 using Controllers.NpOn.SSO.Requests;
-using Controllers.NpOn.SSO.Services;
 using Grpc.Core;
 using Grpc.Net.Client;
 using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
@@ -48,12 +48,11 @@ using MicroServices.Account.Definitions.NpOn.ShareAccountConstant;
 using MicroServices.Account.Service.NpOn.AccountService.Services;
 using MicroServices.Account.Service.NpOn.IAccountService;
 using MicroServices.Account.StorageAdapter.NpOn.IAccountStorageAdapter;
-using MicroServices.General.Contract.NpOn.GeneralServiceCommand.Commands;
-using MicroServices.General.Contract.NpOn.GeneralServiceCommand.Queries;
-using MicroServices.General.Contract.NpOn.GeneralServiceReadModel.ReadModels;
-using MicroServices.General.Service.NpOn.GeneralService.Services;
-using MicroServices.General.Service.NpOn.IGeneralService;
-using MicroServices.Migration.Service.NpOn.MigrationService.Services;
+using MicroServices.Query.Contract.NpOn.QueryServiceCommand.Commands;
+using MicroServices.Query.Contract.NpOn.QueryServiceCommand.Queries;
+using MicroServices.Query.Contract.NpOn.QueryServiceReadModel.ReadModels;
+using MicroServices.Query.Service.NpOn.QueryService.Services;
+using MicroServices.Query.Service.NpOn.IQueryService;
 using MicroServices.Tracker.Contract.NpOn.TrackerServiceCommand.Commands;
 using MicroServices.Tracker.Definitions.NpOn.TrackerEnum;
 using MicroServices.Tracker.Service.NpOn.ITrackerService;
@@ -75,11 +74,6 @@ using NpOn.Core.Tests.Infrastructure;
 using ProtoBuf.Grpc.Client;
 using Xunit;
 using Xunit.Abstractions;
-using ProtoSso = NpOn.Protos.Sso.V1;
-using ProtoAcc = NpOn.Protos.Account.V1;
-using ProtoGen = NpOn.Protos.General.V1;
-using ProtoTrk = NpOn.Protos.Tracker.V1;
-using ProtoMig = NpOn.Protos.Migration.V1;
 
 namespace NpOn.Core.Tests.Parity;
 
@@ -148,14 +142,14 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
 
     [Fact]
     [Trait("Category", "IntegrationInProc")]
-    public async Task AllMicroserviceDualGrpcPairs_And_SsoAll14Actions_MustHaveExactFieldByFieldParity()
+    public async Task AllMicroserviceCodeFirstGrpc_And_SsoAll14Actions_MustHaveExactFieldByFieldParity()
     {
         AppContext.SetSwitch("System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport", true);
         EnsureParityConfigsInitialized();
 
         var state = new ParityStateStore();
 
-        // 1. Start Microservices Kestrel HTTP/2 Loopback Host
+        // 1. Start Microservices Kestrel HTTP/2 Loopback Host (Pure Code-First gRPC)
         var svcBuilder = WebApplication.CreateBuilder();
         svcBuilder.WebHost.ConfigureKestrel(k =>
             k.Listen(IPAddress.Loopback, 0, o => o.Protocols = HttpProtocols.Http2));
@@ -167,32 +161,20 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         svcBuilder.Services.AddSingleton<IAccountPermissionService>(sp => new ParityAccountPermissionService(sp.GetRequiredService<ParityStateStore>()));
         svcBuilder.Services.AddSingleton<IFldMasterService>(sp => new ParityFldMasterService(sp.GetRequiredService<ParityStateStore>()));
         svcBuilder.Services.AddSingleton<ITrackerLogService>(sp => new ParityTrackerLogService(sp.GetRequiredService<ParityStateStore>()));
-        svcBuilder.Services.AddSingleton<DummyCassForMigration>();
-        svcBuilder.Services.AddSingleton<CassandraMigration>(sp => new CassandraMigration(
-            new DummyPgForMigration(),
-            sp.GetRequiredService<DummyCassForMigration>(),
-            NullLogger<CommonService>.Instance));
 
         await using var svcApp = svcBuilder.Build();
-        svcApp.MapGrpcService<AuthenticationProtoGrpcService>();
         svcApp.MapGrpcService<ParityAuthenticationService>();
-        svcApp.MapGrpcService<AccountInfoProtoGrpcService>();
         svcApp.MapGrpcService<ParityAccountInfoService>();
-        svcApp.MapGrpcService<AccountGroupProtoGrpcService>();
         svcApp.MapGrpcService<ParityAccountGroupService>();
-        svcApp.MapGrpcService<AccountPermissionProtoGrpcService>();
         svcApp.MapGrpcService<ParityAccountPermissionService>();
-        svcApp.MapGrpcService<FldMasterProtoGrpcService>();
         svcApp.MapGrpcService<ParityFldMasterService>();
-        svcApp.MapGrpcService<TrackerLogProtoGrpcService>();
         svcApp.MapGrpcService<ParityTrackerLogService>();
-        svcApp.MapGrpcService<CassandraMigrationProtoGrpcService>();
         await svcApp.StartAsync();
 
         var svcUri = new Uri(svcApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
         using var svcChannel = GrpcChannel.ForAddress(svcUri);
 
-        // 2. Start NpOn.SSO Gateway Kestrel Dual Loopback Listeners (HTTP/1.1 REST + HTTP/2 h2c gRPC)
+        // 2. Start NpOn.SSO Gateway Kestrel Dual Loopback Listeners (HTTP/1.1 REST + HTTP/2 h2c Code-First gRPC)
         var ssoBuilder = WebApplication.CreateBuilder();
         ssoBuilder.WebHost.ConfigureKestrel(k =>
         {
@@ -205,15 +187,18 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             .UseCorsDefaultMode()
             .UseDefaultAuthorizationMode()
             .UseDefaultAuthenticationMode()
-            .UseTokenValidatorDefaultMode()
+            .AddNpOnJwtSecurity()
+            .AddSessionClient<AccountGrpcSessionClient>()
+            .AddPermissionSyncClient<AccountGrpcPermissionSyncClient>()
+            .Services
             .AddRateLimiter(options =>
             {
                 options.AddPolicy("auth-strict", _ => RateLimitPartition.GetNoLimiter("test"));
             });
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AuthenticationProtoService.AuthenticationProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountInfoProtoService.AccountInfoProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountGroupProtoService.AccountGroupProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountPermissionProtoService.AccountPermissionProtoServiceClient(svcChannel));
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAuthenticationService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountInfoService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountGroupService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountPermissionService>());
         ssoBuilder.Services.AddControllers()
             .AddApplicationPart(typeof(AccountController).Assembly)
             .AddApplicationPart(typeof(HttpCommonProgram).Assembly);
@@ -227,7 +212,6 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         ssoApp.UseTokenValidation();
         ssoApp.UsePermissionValidation();
         ssoApp.MapControllers();
-        ssoApp.MapGrpcService<SsoAccountProtoGrpcService>();
         ssoApp.MapGrpcService<AccountController>();
         await ssoApp.StartAsync();
 
@@ -267,7 +251,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         Assert.NotEmpty(signupModel.Token!);
         Assert.NotEmpty(signupModel.RefreshToken!);
 
-        // 2. POST /api/Account/Login vs SsoAccountProtoGrpcService (Schema-First) vs AccountController (Code-First)
+        // 2. POST /api/Account/Login vs AccountController (Code-First gRPC)
         var loginHttp = await http.PostAsJsonAsync("/api/Account/Login", new Controllers.NpOn.SSO.Requests.AccountLoginRequest
         {
             UserName = "parity_admin",
@@ -292,28 +276,16 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             AppId = "sso-parity"
         });
         Assert.True(codeFirstLogin.Status);
+        Assert.NotNull(codeFirstLogin.Data?.Model);
 
-        var schemaFirstSsoClient = new ProtoSso.SsoAccountProtoService.SsoAccountProtoServiceClient(ssoGrpcChannel);
-        var schemaLogin = await schemaFirstSsoClient.LoginAsync(new ProtoSso.AccountLoginRequest
-        {
-            UserName = "parity_admin",
-            Password = "Parity@2026Strong!",
-            AuthType = (int)EAuthentication.WebApp,
-            LoginType = (int)ELoginType.Default,
-            DeviceInfo = "web-chrome",
-            AppId = "sso-parity"
-        });
-        Assert.True(schemaLogin.Status);
-        Assert.NotNull(schemaLogin.Model);
-
-        // Field-by-field parity across REST, Code-First gRPC, and Schema-First gRPC Login outputs
-        FieldParityAssert.AssertEqualByProperties(restLogin.Data.Model, codeFirstLogin.Data!.Model, "CreatedAt", "SessionId", "Token", "RefreshToken");
-        Assert.Equal(restLogin.Data.Model.AccountId.ToString(), schemaLogin.Model.AccountId);
-        Assert.Equal((int)restLogin.Data.Model.AuthType, schemaLogin.Model.AuthType);
-        Assert.Equal((int)restLogin.Data.Model.LoginType, schemaLogin.Model.LoginType);
-        Assert.Equal(restLogin.Data.Model.FullName, schemaLogin.Model.FullName);
-        Assert.Equal(restLogin.Data.Model.PhoneNumber, schemaLogin.Model.PhoneNumber);
-        Assert.Equal(restLogin.Data.Model.MinuteExpire, schemaLogin.Model.MinuteExpire);
+        // Field-by-field parity across REST and Code-First gRPC Login outputs
+        FieldParityAssert.AssertEqualByProperties(restLogin.Data!.Model, codeFirstLogin.Data!.Model, "CreatedAt", "SessionId", "Token", "RefreshToken");
+        Assert.Equal(restLogin.Data.Model.AccountId, codeFirstLogin.Data.Model.AccountId);
+        Assert.Equal(restLogin.Data.Model.AuthType, codeFirstLogin.Data.Model.AuthType);
+        Assert.Equal(restLogin.Data.Model.LoginType, codeFirstLogin.Data.Model.LoginType);
+        Assert.Equal(restLogin.Data.Model.FullName, codeFirstLogin.Data.Model.FullName);
+        Assert.Equal(restLogin.Data.Model.PhoneNumber, codeFirstLogin.Data.Model.PhoneNumber);
+        Assert.Equal(restLogin.Data.Model.MinuteExpire, codeFirstLogin.Data.Model.MinuteExpire);
 
         // Attach Bearer JWT for authenticated SSO actions (3..14)
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", restLogin.Data.Model.Token);
@@ -443,118 +415,114 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         Assert.NotNull(infoGetResp.Data?.Model);
         FieldParityAssert.AssertEqualByProperties(state.ExpectedInfoDetail, infoGetResp.Data!.Model!, "CreatedAt", "UpdatedAt");
 
-        // --- D. ALL 4 AccountService Dual gRPC Pairs (Schema-First vs Code-First) ---
-        var authProtoClient = new ProtoAcc.AuthenticationProtoService.AuthenticationProtoServiceClient(svcChannel);
+        // --- D. ALL 4 AccountService Code-First gRPC Services ---
         var authCodeClient = svcChannel.CreateGrpcService<IAuthenticationService>();
-        var protoLogon = await authProtoClient.GetLogonTokenBySessionIdAsync(new ProtoAcc.AccountGetLogonInfoBySessionIdQuery { SessionId = signupModel.SessionId });
         var codeLogon = await authCodeClient.GetLogonTokenBySessionId(new MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries.AccountGetLogonInfoBySessionIdQuery { SessionId = signupModel.SessionId });
-        Assert.Equal(codeLogon.Status, protoLogon.Status);
-        Assert.Equal(codeLogon.Data!.AccountId.ToString(), protoLogon.Data!.AccountId);
-        Assert.Equal(codeLogon.Data.SessionId, protoLogon.Data.SessionId);
-        Assert.Equal(codeLogon.Data.FullName, protoLogon.Data.FullName);
-        Assert.Equal(codeLogon.Data.PhoneNumber, protoLogon.Data.PhoneNumber);
-        Assert.Equal(codeLogon.Data.Email, protoLogon.Data.Email);
-        Assert.Equal(codeLogon.Data.AvatarUrl, protoLogon.Data.AvatarUrl);
+        Assert.True(codeLogon.Status);
+        Assert.NotNull(codeLogon.Data);
+        Assert.Equal(state.SeededAccountId, codeLogon.Data!.AccountId);
+        Assert.Equal(signupModel.SessionId, codeLogon.Data.SessionId);
+        Assert.Equal("Parity Admin User", codeLogon.Data.FullName);
+        Assert.Equal("0901234567", codeLogon.Data.PhoneNumber);
+        Assert.Equal("parity_admin@npon.vn", codeLogon.Data.Email);
+        Assert.False(string.IsNullOrEmpty(codeLogon.Data.AvatarUrl));
 
-        var infoProtoClient = new ProtoAcc.AccountInfoProtoService.AccountInfoProtoServiceClient(svcChannel);
         var infoCodeClient = svcChannel.CreateGrpcService<IAccountInfoService>();
-        var protoInfo = await infoProtoClient.AccountInfoGetByAccountIdAsync(new ProtoAcc.AccountInfoGetByAccountIdQuery { AccountId = state.SeededAccountId.ToString() });
         var codeInfo = await infoCodeClient.AccountInfoGetByAccountId(new MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries.AccountInfoGetByAccountIdQuery { AccountId = state.SeededAccountId.ToString() });
-        Assert.Equal(codeInfo.Status, protoInfo.Status);
-        Assert.Equal(codeInfo.Data!.AccountId.ToString(), protoInfo.Data!.AccountId);
-        Assert.Equal(codeInfo.Data.FullName, protoInfo.Data.FullName);
-        Assert.Equal(codeInfo.Data.IdentificationNumber, protoInfo.Data.IdentificationNumber);
-        Assert.Equal(codeInfo.Data.TaxCode, protoInfo.Data.TaxCode);
-        Assert.Equal(codeInfo.Data.Addresses!.Length, protoInfo.Data.Addresses.Count);
-        Assert.Equal(codeInfo.Data.Addresses[0].AddressLine, protoInfo.Data.Addresses[0].AddressLine);
+        Assert.True(codeInfo.Status);
+        Assert.NotNull(codeInfo.Data);
+        Assert.Equal(state.SeededAccountId, codeInfo.Data!.AccountId);
+        Assert.Equal(state.ExpectedInfoDetail.FullName, codeInfo.Data.FullName);
+        Assert.Equal(state.ExpectedInfoDetail.IdentificationNumber, codeInfo.Data.IdentificationNumber);
+        Assert.Equal(state.ExpectedInfoDetail.TaxCode, codeInfo.Data.TaxCode);
+        Assert.NotNull(codeInfo.Data.Addresses);
+        Assert.NotEmpty(codeInfo.Data.Addresses!);
+        Assert.Equal("100 Medical Way", codeInfo.Data.Addresses[0].AddressLine);
 
-        var grpProtoClient = new ProtoAcc.AccountGroupProtoService.AccountGroupProtoServiceClient(svcChannel);
         var grpCodeClient = svcChannel.CreateGrpcService<IAccountGroupService>();
-        var protoGrp = await grpProtoClient.SearchAsync(new ProtoAcc.AccountGroupSearchQuery { Keyword = "Parity" });
         var codeGrp = await grpCodeClient.Search(new MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries.AccountGroupSearchQuery { Keyword = "Parity" });
-        Assert.Equal(codeGrp.Status, protoGrp.Status);
-        Assert.Equal(codeGrp.TotalRow, protoGrp.TotalRow);
+        Assert.True(codeGrp.Status);
+        Assert.True(codeGrp.TotalRow >= 1);
 
-        var permProtoClient = new ProtoAcc.AccountPermissionProtoService.AccountPermissionProtoServiceClient(svcChannel);
         var permCodeClient = svcChannel.CreateGrpcService<IAccountPermissionService>();
-        var protoPerm = await permProtoClient.AccountPermissionExceptionQuickGetByAccountIdAsync(new ProtoAcc.AccountPermissionExceptionGetByAccountIdQuery { AccountId = state.SeededAccountId.ToString() });
         var codePerm = await permCodeClient.AccountPermissionExceptionQuickGetByAccountId(new MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries.AccountPermissionExceptionGetByAccountIdQuery { AccountId = state.SeededAccountId.ToString() });
-        Assert.Equal(codePerm.Status, protoPerm.Status);
-        Assert.Equal(codePerm.Data!.Length, protoPerm.Data.Count);
-        Assert.Equal(codePerm.Data[0].ControllerCode, protoPerm.Data[0].ControllerCode);
-        Assert.Equal((int)codePerm.Data[0].AccessPermission, protoPerm.Data[0].AccessPermission);
+        Assert.True(codePerm.Status);
+        Assert.NotNull(codePerm.Data);
+        Assert.NotEmpty(codePerm.Data!);
+        Assert.False(string.IsNullOrEmpty(codePerm.Data[0].ControllerCode));
 
-        // --- E. GeneralService Dual gRPC Pair (FldMasterProtoGrpcService vs IFldMasterService) ---
-        var genProtoClient = new ProtoGen.FldMasterProtoService.FldMasterProtoServiceClient(svcChannel);
+        // --- E. QueryService Code-First gRPC (IFldMasterService) ---
         var genCodeClient = svcChannel.CreateGrpcService<IFldMasterService>();
-        var protoExec = await genProtoClient.GetExecutionAsync(new ProtoGen.TblFldExecutionCommand { Code = "ACC_GET_BY_ID" });
-        var codeExec = await genCodeClient.GetExecution(new TblFldExecutionCommand { Code = "ACC_GET_BY_ID" });
-        Assert.Equal(codeExec.Status, protoExec.Status);
-        Assert.Equal(codeExec.Data!.Count, protoExec.Items.Count);
-        Assert.Equal(codeExec.Data[0].TblMaterCode, protoExec.Items[0].Code);
-        Assert.Equal(codeExec.Data[0].FieldName, protoExec.Items[0].FieldName);
-        Assert.Equal(codeExec.Data[0].Query, protoExec.Items[0].Query);
-        Assert.Equal(codeExec.Data[0].ExecFunc, protoExec.Items[0].ExecFunc);
-        Assert.Equal((int)codeExec.Data[0].DataBaseType!.Value, protoExec.Items[0].DatabaseType);
+        var codeExec = await genCodeClient.GetExecution(new TblFldExecutionCommand { Code = "ACC_GET_BY_ID", DbType = EDb.Postgres });
+        Assert.True(codeExec.Status);
+        Assert.NotNull(codeExec.Data);
+        Assert.NotEmpty(codeExec.Data!);
+        Assert.Equal("ACC_GET_BY_ID", codeExec.Data[0].TblMaterCode);
+        Assert.Equal(EDb.Postgres, codeExec.Data[0].DataBaseType);
 
-        var protoSync = await genProtoClient.BulkSyncQueriesAsync(new ProtoGen.BulkSyncQueriesCommand { DeployVersion = "2.0.0", IsFullReload = true });
-        var codeSync = await genCodeClient.BulkSyncQueries(new MicroServices.General.Contract.NpOn.GeneralServiceCommand.Commands.BulkSyncQueriesCommand { DeployVersion = "2.0.0", IsFullReload = true });
-        Assert.Equal(codeSync.Status, protoSync.Status);
-        Assert.Equal(codeSync.Data!.SyncedCount, protoSync.SyncedCount);
-        Assert.Equal(codeSync.Data.DeployVersion, protoSync.DeployVersion);
-        Assert.Equal(codeSync.Data.BroadcastReceivers, protoSync.BroadcastReceivers);
+        var codeSync = await genCodeClient.BulkSyncQueries(new MicroServices.Query.Contract.NpOn.QueryServiceCommand.Commands.BulkSyncQueriesCommand { DeployVersion = "2.0.0", IsFullReload = true });
+        Assert.True(codeSync.Status);
+        Assert.NotNull(codeSync.Data);
+        Assert.Equal("2.0.0", codeSync.Data!.DeployVersion);
+        Assert.True(codeSync.Data.SyncedCount > 0);
 
-        // --- F. TrackerService Dual gRPC Pair (TrackerLogProtoGrpcService vs ITrackerLogService) ---
-        var trkProtoClient = new ProtoTrk.TrackerLogProtoService.TrackerLogProtoServiceClient(svcChannel);
+        // --- F. TrackerService Code-First gRPC (ITrackerLogService) with ALL 29 TrackerLogAddCommand fields ---
         var trkCodeClient = svcChannel.CreateGrpcService<ITrackerLogService>();
         Guid trkUid = Guid.CreateVersion7();
         long eventDateUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         DateTime expectedEventDateUtc = DateTimeOffset.FromUnixTimeMilliseconds(eventDateUnixMs).UtcDateTime;
 
-        var protoTrkItem = new ProtoTrk.TrackerLogAddCommand
+        var codeTrkItem = new TrackerLogAddCommand
         {
-            EventDateUnixMs = eventDateUnixMs,
-            Level = (int)ETrackerLogLevel.Information,
+            EventDate = expectedEventDateUtc,
+            Level = ETrackerLogLevel.Information,
             Source = "ParityTest",
-            Message = "24-field tracker parity check",
+            Message = "29-field tracker code-first parity check",
+            TrackerLogTypes = [ETrackerLogType.AuditLog, ETrackerLogType.TraceLog],
+            Attributes = new Dictionary<string, string>
+            {
+                ["env"] = "parity",
+                ["region"] = "vn"
+            },
+            AttributesJson = "{\"env\":\"parity\",\"region\":\"vn\"}",
             TraceId = "trace-1",
             CorrelationId = "corr-1",
             ServiceName = "NpOn.SSO",
             ActionName = "Login",
-            Category = (int)ETrackerLogCategory.GatewayHttpRequest,
-            SeverityBucket = (int)ETrackerSeverityBucket.Normal,
+            Category = ETrackerLogCategory.GatewayHttpRequest,
+            SeverityBucket = ETrackerSeverityBucket.Normal,
             IsSuccess = true,
             HasWarning = false,
             StatusCode = 200,
             DurationMs = 12.5,
-            QueryCode = "   ", // whitespace -> must normalize to null
+            QueryCode = null,
             ErrorCode = "NONE",
             ErrorMessage = "No error",
             InputPayload = "{\"user\":\"parity_admin\"}",
             OutputSummary = "{\"status\":true}",
             ClientIp = "127.0.0.1",
             AccountId = state.SeededAccountId.ToString(),
-            ProcessUid = trkUid.ToString()
+            ProcessUid = trkUid.ToString(),
+            ProcessUId = trkUid,
+            SpanId = "1111222233334444",
+            ParentSpanId = "aaaabbbbccccdddd",
+            TargetService = "AccountService",
+            TargetEndpoint = "http://account-service.npon-apps.svc.cluster.local:40004/MicroServices.Account.Service.NpOn.IAccountService.AuthenticationService/Login"
         };
-        protoTrkItem.TrackerLogTypes.Add((int)ETrackerLogType.AuditLog);
-        protoTrkItem.TrackerLogTypes.Add((int)ETrackerLogType.TraceLog);
-        protoTrkItem.Attributes["env"] = "parity";
-        protoTrkItem.Attributes["region"] = "vn";
 
-        var protoTrkCmd = new ProtoTrk.TrackerLogsPushCommand();
-        protoTrkCmd.Commands.Add(protoTrkItem);
-
-        var protoTrkRes = await trkProtoClient.PushLogsAsync(protoTrkCmd);
-        Assert.True(protoTrkRes.Status);
+        state.LastPushedTrackerLog = null;
+        var codeTrkRes = await trkCodeClient.PushLogs([codeTrkItem]);
+        Assert.True(codeTrkRes.Status);
+        Assert.Equal(1, codeTrkRes.TotalRow);
         var pushed = state.LastPushedTrackerLog;
         Assert.NotNull(pushed);
 
-        // Assert ALL 24 TrackerLogAddCommand fields mapped through TrackerLogProtoGrpcService
+        // Assert ALL 29 TrackerLogAddCommand fields round-tripped cleanly over Code-First gRPC
         Assert.True(pushed!.EventDate.HasValue);
         Assert.Equal(expectedEventDateUtc, pushed.EventDate!.Value); // 1. EventDate
         Assert.Equal(ETrackerLogLevel.Information, pushed.Level); // 2. Level
         Assert.Equal("ParityTest", pushed.Source); // 3. Source
-        Assert.Equal("24-field tracker parity check", pushed.Message); // 4. Message
+        Assert.Equal("29-field tracker code-first parity check", pushed.Message); // 4. Message
         Assert.Equal([ETrackerLogType.AuditLog, ETrackerLogType.TraceLog], pushed.TrackerLogTypes); // 5. TrackerLogTypes
         Assert.Equal(2, pushed.Attributes.Count); // 6. Attributes
         Assert.Equal("parity", pushed.Attributes["env"]);
@@ -569,7 +537,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         Assert.False(pushed.HasWarning); // 14. HasWarning
         Assert.Equal(200, pushed.StatusCode); // 15. StatusCode
         Assert.Equal(12.5, pushed.DurationMs); // 16. DurationMs
-        Assert.Null(pushed.QueryCode); // 17. QueryCode (whitespace-to-null verified)
+        Assert.Null(pushed.QueryCode); // 17. QueryCode
         Assert.Equal("NONE", pushed.ErrorCode); // 18. ErrorCode
         Assert.Equal("No error", pushed.ErrorMessage); // 19. ErrorMessage
         Assert.Equal("{\"user\":\"parity_admin\"}", pushed.InputPayload); // 20. InputPayload
@@ -578,41 +546,16 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         Assert.Equal(state.SeededAccountId.ToString(), pushed.AccountId); // 23. AccountId
         Assert.Equal(trkUid.ToString(), pushed.ProcessUid); // 24. ProcessUid
         Assert.Equal(trkUid, pushed.ProcessUId); // BaseTrackerCommand.ProcessUId
+        Assert.Equal("1111222233334444", pushed.SpanId); // 25. SpanId
+        Assert.Equal("aaaabbbbccccdddd", pushed.ParentSpanId); // 26. ParentSpanId
+        Assert.Equal("AccountService", pushed.TargetService); // 27. TargetService
+        Assert.Equal(
+            "http://account-service.npon-apps.svc.cluster.local:40004/MicroServices.Account.Service.NpOn.IAccountService.AuthenticationService/Login",
+            pushed.TargetEndpoint); // 28. TargetEndpoint
+        Assert.Equal("{\"env\":\"parity\",\"region\":\"vn\"}", pushed.AttributesJson); // 29. AttributesJson
+        FieldParityAssert.AssertEqualByProperties(codeTrkItem, pushed);
 
-        state.LastPushedTrackerLog = null;
-        var codeTrkRes = await trkCodeClient.PushLogs([pushed]);
-        Assert.Equal(protoTrkRes.Status, codeTrkRes.Status);
-        Assert.Equal(1, codeTrkRes.TotalRow);
-        Assert.NotNull(state.LastPushedTrackerLog);
-        FieldParityAssert.AssertEqualByProperties(pushed, state.LastPushedTrackerLog!);
-
-        // --- G. MigrationService Dual gRPC Pair (CassandraMigrationProtoGrpcService vs CassandraMigration) ---
-        var cassStub = svcApp.Services.GetRequiredService<DummyCassForMigration>();
-        var migProtoClient = new ProtoMig.CassandraMigrationProtoService.CassandraMigrationProtoServiceClient(svcChannel);
-
-        cassStub.Reset();
-        var protoMigRes = await migProtoClient.TransferTableAsync(new ProtoMig.MigrationTransferTableCommand());
-        Assert.True(protoMigRes.Status, string.Join(";", protoMigRes.ErrorMessages));
-        Assert.Equal(3, cassStub.TransferredRowCount);
-        Assert.Equal(["acc_srv_account", "acc_srv_account_address", "acc_srv_account_login"], cassStub.TransferredTables);
-
-        cassStub.Reset();
-        var directMigRes = await svcApp.Services.GetRequiredService<CassandraMigration>().TransferTable();
-        Assert.True(directMigRes.Status, directMigRes.Message);
-        Assert.Equal(3, cassStub.TransferredRowCount);
-        Assert.Equal(["acc_srv_account", "acc_srv_account_address", "acc_srv_account_login"], cassStub.TransferredTables);
-
-        Assert.Equal(directMigRes.Status, protoMigRes.Status);
-        Assert.Equal((int)(directMigRes.ErrorCode ?? EErrorCode.NoErrorCode), protoMigRes.HasErrorCode ? protoMigRes.ErrorCode : (int)EErrorCode.NoErrorCode);
-        Assert.Equal(directMigRes.ErrorMessages ?? [], protoMigRes.ErrorMessages.ToList());
-        Assert.Equal(directMigRes.Version, protoMigRes.Version);
-        Assert.Equal(directMigRes.TotalRow.HasValue, protoMigRes.HasTotalRow);
-        Assert.Equal(directMigRes.TotalRow ?? 0, protoMigRes.TotalRow);
-        Assert.Equal(3, directMigRes.TotalRow);
-        Assert.True(protoMigRes.HasTotalRow);
-        Assert.Equal(3, protoMigRes.TotalRow);
-
-        output.WriteLine("[PARITY PASS] Verified all 14 SSO REST actions, SSO dual gRPC, 4 AccountService pairs, GeneralService, TrackerService (24 fields), and MigrationService (3 real transferred rows).");
+        output.WriteLine("[PARITY PASS] Verified all 14 SSO REST actions, SSO Code-First gRPC, 4 AccountService services, QueryService, and TrackerService (29 fields).");
     }
 
     [Fact]
@@ -633,17 +576,19 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         svcBuilder.Services.AddSingleton(state);
         svcBuilder.Services.AddSingleton<IAuthenticationService>(sp => new ParityAuthenticationService(sp.GetRequiredService<ParityStateStore>()));
         svcBuilder.Services.AddSingleton<IAccountInfoService>(sp => new ParityAccountInfoService(sp.GetRequiredService<ParityStateStore>()));
-        svcBuilder.Services.AddSingleton<IAccountGroupService>(_ => new AccountGroupService(
+        var groupServiceInstance = new AccountGroupService(
             recordingGroupPg,
             groupAdapter,
-            NullLogger<CommonService>.Instance));
+            NullLogger<CommonService>.Instance);
+        svcBuilder.Services.AddSingleton(groupServiceInstance);
+        svcBuilder.Services.AddSingleton<IAccountGroupService>(groupServiceInstance);
         svcBuilder.Services.AddSingleton<IAccountPermissionService>(sp => new ParityAccountPermissionService(sp.GetRequiredService<ParityStateStore>()));
 
         await using var svcApp = svcBuilder.Build();
-        svcApp.MapGrpcService<AuthenticationProtoGrpcService>();
-        svcApp.MapGrpcService<AccountInfoProtoGrpcService>();
-        svcApp.MapGrpcService<AccountGroupProtoGrpcService>();
-        svcApp.MapGrpcService<AccountPermissionProtoGrpcService>();
+        svcApp.MapGrpcService<ParityAuthenticationService>();
+        svcApp.MapGrpcService<ParityAccountInfoService>();
+        svcApp.MapGrpcService<AccountGroupService>();
+        svcApp.MapGrpcService<ParityAccountPermissionService>();
         await svcApp.StartAsync();
 
         var svcUri = new Uri(svcApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
@@ -661,7 +606,10 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             .UseCorsDefaultMode()
             .UseDefaultAuthorizationMode()
             .UseDefaultAuthenticationMode()
-            .UseTokenValidatorDefaultMode()
+            .AddNpOnJwtSecurity()
+            .AddSessionClient<AccountGrpcSessionClient>()
+            .AddPermissionSyncClient<AccountGrpcPermissionSyncClient>()
+            .Services
             .AddSingleton<IInterServiceTokenService>(new InterServiceTokenService(
                 "NpOn-Parity-InterService-Key-Exceeds-32Chars-2026!",
                 TimeSpan.FromHours(1),
@@ -670,10 +618,10 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             {
                 options.AddPolicy("auth-strict", _ => RateLimitPartition.GetNoLimiter("test"));
             });
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AuthenticationProtoService.AuthenticationProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountInfoProtoService.AccountInfoProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountGroupProtoService.AccountGroupProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountPermissionProtoService.AccountPermissionProtoServiceClient(svcChannel));
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAuthenticationService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountInfoService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountGroupService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountPermissionService>());
         ssoBuilder.Services.AddControllers()
             .AddApplicationPart(typeof(AccountController).Assembly)
             .AddApplicationPart(typeof(HttpCommonProgram).Assembly);
@@ -692,7 +640,6 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         ssoApp.UseTokenValidation();
         ssoApp.UsePermissionValidation();
         ssoApp.MapControllers();
-        ssoApp.MapGrpcService<SsoAccountProtoGrpcService>();
         ssoApp.MapGrpcService<AccountController>();
         await ssoApp.StartAsync();
 
@@ -700,18 +647,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         using var http = new HttpClient { BaseAddress = new Uri(ssoAddresses[0]) };
         using var ssoGrpcChannel = GrpcChannel.ForAddress(new Uri(ssoAddresses[1]));
 
-        // 1. Finding #4: Anonymous Schema-First and Code-First gRPC Login must succeed even when UseGrpcServerAuth(requireAuth: true) is active
-        var schemaClient = new ProtoSso.SsoAccountProtoService.SsoAccountProtoServiceClient(ssoGrpcChannel);
-        var schemaLogin = await schemaClient.LoginAsync(new ProtoSso.AccountLoginRequest
-        {
-            UserName = "parity_admin",
-            Password = "Parity@2026Strong!",
-            AuthType = (int)EAuthentication.WebApp,
-            LoginType = (int)ELoginType.Default
-        });
-        Assert.True(schemaLogin.Status);
-        Assert.NotEmpty(schemaLogin.Model.Token);
-
+        // 1. Finding #4: Anonymous Code-First gRPC Login must succeed even when UseGrpcServerAuth(requireAuth: true) is active
         var codeClient = ssoGrpcChannel.CreateGrpcService<IAccountGrpcController>();
         var codeLogin = await codeClient.Login(new Controllers.NpOn.SSO.Requests.AccountLoginRequest
         {
@@ -721,11 +657,14 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             LoginType = ELoginType.Default
         });
         Assert.True(codeLogin.Status);
+        Assert.NotNull(codeLogin.Data?.Model);
+        var loginModel = codeLogin.Data!.Model;
+        Assert.NotEmpty(loginModel.Token!);
 
         // 2. Unauthenticated calls to protected REST endpoints must return 401 Unauthorized
         var unauthRefresh = await http.PostAsJsonAsync("/api/Account/RefreshToken", new AccountRefreshTokenRequest
         {
-            RefreshToken = schemaLogin.Model.RefreshToken,
+            RefreshToken = loginModel.RefreshToken!,
             AuthType = EAuthentication.WebApp
         });
         Assert.Equal(HttpStatusCode.Unauthorized, unauthRefresh.StatusCode);
@@ -745,13 +684,13 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         Assert.Equal(HttpStatusCode.Unauthorized, unauthGroup.StatusCode);
 
         // 3. BUG-T5-09: RefreshToken with EXPIRED validly-signed JWT must succeed, while forged JWT must return 401
-        string expiredJwt = MintJwt(state.SeededAccountId, "parity_admin", schemaLogin.Model.SessionId, EPermission.User, expiresMinutes: -10);
+        string expiredJwt = MintJwt(state.SeededAccountId, "parity_admin", loginModel.SessionId, EPermission.User, expiresMinutes: -10);
         using (var refreshReq = new HttpRequestMessage(HttpMethod.Post, "/api/Account/RefreshToken"))
         {
             refreshReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", expiredJwt);
             refreshReq.Content = JsonContent.Create(new AccountRefreshTokenRequest
             {
-                RefreshToken = schemaLogin.Model.RefreshToken,
+                RefreshToken = loginModel.RefreshToken!,
                 AuthType = EAuthentication.WebApp,
                 LoginType = ELoginType.Default
             });
@@ -760,7 +699,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             var refreshBody = await refreshResp.Content.ReadFromJsonAsync<CommonApiResponse<AccountLoginResponseWrapper>>(JsonOptions);
             Assert.NotNull(refreshBody);
             Assert.True(refreshBody!.Status);
-            Assert.NotEqual(schemaLogin.Model.SessionId, refreshBody.Data!.Model.SessionId);
+            Assert.NotEqual(loginModel.SessionId, refreshBody.Data!.Model.SessionId);
         }
 
         string forgedJwt = expiredJwt[..^5] + "AAAAA";
@@ -769,7 +708,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             forgedReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", forgedJwt);
             forgedReq.Content = JsonContent.Create(new AccountRefreshTokenRequest
             {
-                RefreshToken = schemaLogin.Model.RefreshToken,
+                RefreshToken = loginModel.RefreshToken!,
                 AuthType = EAuthentication.WebApp
             });
             var forgedResp = await http.SendAsync(forgedReq);
@@ -933,7 +872,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
 
         // 6. BUG-T5-10: Real AccountGroupService.GroupAddOrChange with unknown GroupId when adapter returns []
         var realGroupSvc = new AccountGroupService(
-            new DummyPgForMigration(),
+            recordingGroupPg,
             new EmptyAccountGroupStorageAdapter(),
             NullLogger<CommonService>.Instance);
         var missingGroupRes = await realGroupSvc.GroupAddOrChange(new AccountGroupAddOrChangeCommand
@@ -969,17 +908,19 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         svcBuilder.Services.AddSingleton(state);
         svcBuilder.Services.AddSingleton<IAuthenticationService>(sp => new ParityAuthenticationService(sp.GetRequiredService<ParityStateStore>()));
         svcBuilder.Services.AddSingleton<IAccountInfoService>(sp => new ParityAccountInfoService(sp.GetRequiredService<ParityStateStore>()));
-        svcBuilder.Services.AddSingleton<IAccountGroupService>(_ => new AccountGroupService(
+        var multiPageGroupSvc = new AccountGroupService(
             recordingGroupPg,
             groupAdapter,
-            NullLogger<CommonService>.Instance));
+            NullLogger<CommonService>.Instance);
+        svcBuilder.Services.AddSingleton(multiPageGroupSvc);
+        svcBuilder.Services.AddSingleton<IAccountGroupService>(multiPageGroupSvc);
         svcBuilder.Services.AddSingleton<IAccountPermissionService>(sp => new ParityAccountPermissionService(sp.GetRequiredService<ParityStateStore>()));
 
         await using var svcApp = svcBuilder.Build();
-        svcApp.MapGrpcService<AuthenticationProtoGrpcService>();
-        svcApp.MapGrpcService<AccountInfoProtoGrpcService>();
-        svcApp.MapGrpcService<AccountGroupProtoGrpcService>();
-        svcApp.MapGrpcService<AccountPermissionProtoGrpcService>();
+        svcApp.MapGrpcService<ParityAuthenticationService>();
+        svcApp.MapGrpcService<ParityAccountInfoService>();
+        svcApp.MapGrpcService<AccountGroupService>();
+        svcApp.MapGrpcService<ParityAccountPermissionService>();
         await svcApp.StartAsync();
 
         var svcUri = new Uri(svcApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
@@ -994,15 +935,18 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             .UseCorsDefaultMode()
             .UseDefaultAuthorizationMode()
             .UseDefaultAuthenticationMode()
-            .UseTokenValidatorDefaultMode()
+            .AddNpOnJwtSecurity()
+            .AddSessionClient<AccountGrpcSessionClient>()
+            .AddPermissionSyncClient<AccountGrpcPermissionSyncClient>()
+            .Services
             .AddRateLimiter(options =>
             {
                 options.AddPolicy("auth-strict", _ => RateLimitPartition.GetNoLimiter("test"));
             });
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AuthenticationProtoService.AuthenticationProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountInfoProtoService.AccountInfoProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountGroupProtoService.AccountGroupProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountPermissionProtoService.AccountPermissionProtoServiceClient(svcChannel));
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAuthenticationService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountInfoService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountGroupService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountPermissionService>());
         ssoBuilder.Services.AddControllers()
             .AddApplicationPart(typeof(AccountController).Assembly)
             .AddApplicationPart(typeof(HttpCommonProgram).Assembly);
@@ -1170,50 +1114,6 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
     }
 
     [Fact]
-    public async Task CassandraMigration_TransferTable_IsVirtual_And_AccumulatesTotalRow_AcrossEmptyMultiRowAndPartialFailure()
-    {
-        var method = typeof(CassandraMigration).GetMethod(nameof(CassandraMigration.TransferTable));
-        Assert.NotNull(method);
-        Assert.True(method!.IsVirtual, "CassandraMigration.TransferTable() must be virtual.");
-
-        // 1. Subclass override invoked through CassandraMigrationProtoGrpcService
-        var overrideStub = new OverriddenCassandraMigration(new DummyPgForMigration(), new DummyCassForMigration());
-        var protoGrpc = new CassandraMigrationProtoGrpcService(overrideStub);
-        var overrideReply = await protoGrpc.TransferTable(new ProtoMig.MigrationTransferTableCommand(), null!);
-        Assert.True(overrideStub.WasOverriddenCalled);
-        Assert.True(overrideReply.Status);
-        Assert.Equal(77, overrideReply.TotalRow);
-
-        // 2. Empty source -> TotalRow == 0
-        var emptyMig = new CassandraMigration(
-            new ConfigurablePgForMigration(rowsPerTable: 0),
-            new ConfigurableCassForMigration(),
-            NullLogger<CommonService>.Instance);
-        var emptyRes = await emptyMig.TransferTable();
-        Assert.True(emptyRes.Status);
-        Assert.Equal(0, emptyRes.TotalRow);
-
-        // 3. Multi-row source (2 rows x 3 tables = 6) -> TotalRow == 6
-        var multiMig = new CassandraMigration(
-            new ConfigurablePgForMigration(rowsPerTable: 2),
-            new ConfigurableCassForMigration(),
-            NullLogger<CommonService>.Instance);
-        var multiRes = await multiMig.TransferTable();
-        Assert.True(multiRes.Status);
-        Assert.Equal(6, multiRes.TotalRow);
-
-        // 4. Partial failure on 2nd table retains 2 rows written from 1st table
-        var partialFailCass = new ConfigurableCassForMigration(failOnTable: "acc_srv_account_address");
-        var partialMig = new CassandraMigration(
-            new ConfigurablePgForMigration(rowsPerTable: 2),
-            partialFailCass,
-            NullLogger<CommonService>.Instance);
-        var partialRes = await partialMig.TransferTable();
-        Assert.False(partialRes.Status);
-        Assert.Equal(2, partialRes.TotalRow);
-    }
-
-    [Fact]
     public void KafkaAndRabbitMqComponents_OmittedConfigFallback_And_ConfiguredOverride()
     {
         var allAppFields = typeof(EApplicationConfiguration)
@@ -1234,8 +1134,10 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         try
         {
             var omittedDict = new Dictionary<string, string?>(snapshot, StringComparer.OrdinalIgnoreCase);
-            omittedDict.Remove("KafkaTopicName");
-            omittedDict.Remove("RabbitMqExchangeName");
+            foreach (string key in EApplicationConfiguration.KafkaTopicName.GetConfigLookupKeys())
+                omittedDict.Remove(key);
+            foreach (string key in EApplicationConfiguration.RabbitMqExchangeName.GetConfigLookupKeys())
+                omittedDict.Remove(key);
             new ConfigurationBuilder().AddInMemoryCollection(omittedDict).Build().ReloadConfigs(typeof(EApplicationConfiguration));
 
             var kafkaFallback = new KafkaComponent<AccountSaveLoginEvent>();
@@ -1324,11 +1226,15 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         var svcBuilder = WebApplication.CreateBuilder();
         svcBuilder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, o => o.Protocols = HttpProtocols.Http2));
         svcBuilder.Services.AddGrpcDefaultMode();
+        var livePermSvc = new ParityAccountPermissionService(new ParityStateStore());
+        svcBuilder.Services.AddSingleton(liveAuth);
         svcBuilder.Services.AddSingleton<IAuthenticationService>(liveAuth);
-        svcBuilder.Services.AddSingleton<IAccountPermissionService>(new ParityAccountPermissionService(new ParityStateStore()));
+        svcBuilder.Services.AddSingleton(livePermSvc);
+        svcBuilder.Services.AddSingleton<IAccountPermissionService>(livePermSvc);
 
         await using var svcApp = svcBuilder.Build();
-        svcApp.MapGrpcService<AuthenticationProtoGrpcService>();
+        svcApp.MapGrpcService<AuthenticationService>();
+        svcApp.MapGrpcService<ParityAccountPermissionService>();
         await svcApp.StartAsync();
 
         var svcUri = new Uri(svcApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
@@ -1346,10 +1252,13 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             .UseCorsDefaultMode()
             .UseDefaultAuthorizationMode()
             .UseDefaultAuthenticationMode()
-            .UseTokenValidatorDefaultMode()
+            .AddNpOnJwtSecurity()
+            .AddSessionClient<AccountGrpcSessionClient>()
+            .AddPermissionSyncClient<AccountGrpcPermissionSyncClient>()
+            .Services
             .AddRateLimiter(options => options.AddPolicy("auth-strict", _ => RateLimitPartition.GetNoLimiter("live-test")));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AuthenticationProtoService.AuthenticationProtoServiceClient(svcChannel));
-        ssoBuilder.Services.AddSingleton(new ProtoAcc.AccountPermissionProtoService.AccountPermissionProtoServiceClient(svcChannel));
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAuthenticationService>());
+        ssoBuilder.Services.AddSingleton(svcChannel.CreateGrpcService<IAccountPermissionService>());
         ssoBuilder.Services.AddControllers()
             .AddApplicationPart(typeof(AccountController).Assembly)
             .AddApplicationPart(typeof(HttpCommonProgram).Assembly);
@@ -1698,7 +1607,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         private static Task<CommonResponse> Ok() { var r = new CommonResponse(); r.SetSuccess(); return Task.FromResult(r); }
     }
 
-    private sealed class ParityAccountPermissionService(ParityStateStore state) : IAccountPermissionService
+    private sealed class ParityAccountPermissionService(ParityStateStore state) : IAccountPermissionInternalService
     {
         public Task<CommonResponse<AccountPermissionExceptionRModel[]?>> AccountPermissionExceptionQuickGetByAccountId(
             MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries.AccountPermissionExceptionGetByAccountIdQuery exceptionGetByAccountIdQuery)
@@ -1738,7 +1647,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             Query = "SELECT * FROM acc_srv_account WHERE id = @id",
             ExecFunc = "acc_get_by_id",
             FieldName = "id",
-            FieldType = NpgsqlDbType.Uuid,
+            FieldType = (int)NpgsqlDbType.Uuid,
             DataBaseType = EDb.Postgres,
             ExecType = EExecType.Query
         };
@@ -1757,7 +1666,7 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
             return Task.FromResult(r);
         }
         public Task<CommonResponse<INpOnGrpcObject>> Execute(TblFldExecutionCommand command) => throw new NotImplementedException();
-        public Task<CommonResponse<BulkSyncQueriesRModel?>> BulkSyncQueries(MicroServices.General.Contract.NpOn.GeneralServiceCommand.Commands.BulkSyncQueriesCommand command)
+        public Task<CommonResponse<BulkSyncQueriesRModel?>> BulkSyncQueries(MicroServices.Query.Contract.NpOn.QueryServiceCommand.Commands.BulkSyncQueriesCommand command)
         {
             var r = new CommonResponse<BulkSyncQueriesRModel?>
             {
@@ -1817,174 +1726,6 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         public Task<long> BumpPermissionCatalogVersion() => Task.FromResult(1L);
         public Task<bool> DeleteCachingPermissionExceptionsByAccountId(string accountId) => Task.FromResult(true);
         public Task<bool> DeleteCachingPermissionExceptionsByAccountIds(string[] accountIds) => Task.FromResult(true);
-    }
-
-    private sealed class DummyPgForMigration : IPostgresFactoryWrapper
-    {
-        public string? FactoryOptionCode => "dummy-pg";
-        public EDb GetDbType() => EDb.Postgres;
-        public Task<INpOnWrapperResult?> BinaryCopy(string tableName, IReadOnlyList<string> columns, IReadOnlyList<object?[]> rows, IReadOnlyList<NpgsqlDbType>? columnTypes = null, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Update<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain => throw new NotImplementedException();
-
-        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand)
-        {
-            if (npOnExecuteCommand.CommandText.Contains("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase))
-            {
-                var table = new InMemoryMigrationTableResult(
-                    ["column_name"],
-                    [["id"]],
-                    ["column_name"]);
-                return Task.FromResult<INpOnWrapperResult?>(table);
-            }
-            throw new NotImplementedException($"Unexpected Postgres Execute query: {npOnExecuteCommand.CommandText}");
-        }
-
-        public Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
-        {
-            string sql = (dbCommand as NpOnDbCommand)?.CommandText ?? string.Empty;
-            string tableName =
-                sql.Contains("\"acc_srv_account_address\"", StringComparison.OrdinalIgnoreCase) ? "acc_srv_account_address" :
-                sql.Contains("\"acc_srv_account_login\"", StringComparison.OrdinalIgnoreCase) ? "acc_srv_account_login" :
-                "acc_srv_account";
-
-            Guid rowId = Guid.CreateVersion7();
-            var table = new InMemoryMigrationTableResult(
-                ["id", "table_tag", "status"],
-                [[rowId, tableName, 1]],
-                ["id"]);
-            return Task.FromResult<INpOnWrapperResult?>(table);
-        }
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null) where T : class => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> ExecuteFuncParams(string funcName, List<INpOnDbCommandParam>? parameters) => throw new NotImplementedException();
-        public Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(IEnumerable<IBaseNpOnDbCommand> commands) => throw new NotImplementedException();
-        public IBaseNpOnDbCommand CommandBuilder<T>(IEnumerable<T> domains, ERepositoryAction actionType, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public IBaseNpOnDbCommand TableActionCommand(INpOnWrapperResult table, ERepositoryAction action, string tableName) => throw new NotImplementedException();
-    }
-
-    private sealed class DummyCassForMigration : ICassandraFactoryWrapper
-    {
-        public int TransferredRowCount { get; private set; }
-        public List<string> TransferredTables { get; } = [];
-
-        public void Reset()
-        {
-            TransferredRowCount = 0;
-            TransferredTables.Clear();
-        }
-
-        public string? FactoryOptionCode => "dummy-cass";
-        public EDb GetDbType() => EDb.Cassandra;
-        public Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Update<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
-        {
-            string cql = (dbCommand as NpOnDbCommand)?.CommandText ?? string.Empty;
-            if (cql.Contains("INSERT INTO ", StringComparison.OrdinalIgnoreCase))
-            {
-                int start = cql.IndexOf("INSERT INTO ", StringComparison.OrdinalIgnoreCase) + "INSERT INTO ".Length;
-                int end = cql.IndexOfAny([' ', '('], start);
-                string table = end > start ? cql[start..end].Trim() : "unknown";
-                TransferredTables.Add(table);
-                TransferredRowCount++;
-            }
-
-            var ok = new NpOnWrapperResult();
-            ok.SetSuccess();
-            return Task.FromResult<INpOnWrapperResult?>(ok);
-        }
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null) where T : class => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> ExecuteFuncParams(string funcName, List<INpOnDbCommandParam>? parameters) => throw new NotImplementedException();
-        public Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(IEnumerable<IBaseNpOnDbCommand> commands) => throw new NotImplementedException();
-        public IBaseNpOnDbCommand CommandBuilder<T>(IEnumerable<T> domains, ERepositoryAction actionType, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public IBaseNpOnDbCommand TableActionCommand(INpOnWrapperResult table, ERepositoryAction action, string tableName) => throw new NotImplementedException();
-    }
-
-    private sealed class InMemoryMigrationTableResult : NpOnWrapperResult, INpOnTableWrapper
-    {
-        private readonly Dictionary<string, int> _nameToIndexMap;
-        private readonly List<object[]> _rawData;
-        private readonly object?[] _flatData;
-        private readonly IReadOnlyDictionary<int, INpOnRowWrapper?> _rowWrappers;
-        private readonly INpOnCollectionWrapper _collectionWrappers;
-        private readonly IReadOnlyList<string> _primaryKeyColumns;
-
-        public InMemoryMigrationTableResult(string[] columns, object[][] rows, string[] primaryKeys)
-        {
-            _nameToIndexMap = new Dictionary<string, int>(columns.Length, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < columns.Length; i++)
-                _nameToIndexMap[columns[i]] = i;
-
-            _rawData = rows.Select(r => (object[])r.Clone()).ToList();
-            _flatData = new object?[rows.Length * columns.Length];
-            var rowDict = new Dictionary<int, INpOnRowWrapper?>(rows.Length);
-
-            for (int r = 0; r < rows.Length; r++)
-            {
-                var cellDict = new Dictionary<string, INpOnCell>(columns.Length, StringComparer.OrdinalIgnoreCase);
-                for (int c = 0; c < columns.Length; c++)
-                {
-                    object? val = rows[r][c];
-                    _flatData[r * columns.Length + c] = val;
-                    cellDict[columns[c]] = new InMemoryCell(val, val?.GetType() ?? typeof(object), primaryKeys.Contains(columns[c], StringComparer.OrdinalIgnoreCase));
-                }
-                rowDict[r] = new InMemoryRowWrapper(cellDict);
-            }
-
-            _rowWrappers = rowDict;
-            _collectionWrappers = new InMemoryCollectionWrapper(columns);
-            _primaryKeyColumns = primaryKeys;
-            SetSuccess();
-        }
-
-        public IReadOnlyDictionary<int, INpOnRowWrapper?> RowWrappers => _rowWrappers;
-        public INpOnCollectionWrapper CollectionWrappers => _collectionWrappers;
-        public IReadOnlyDictionary<string, int>? NameToIndexMap => _nameToIndexMap;
-        public IReadOnlyList<object[]>? RawData => _rawData;
-        public IReadOnlyList<string>? PrimaryKeyColumns => _primaryKeyColumns;
-        public object?[]? FlatData => _flatData;
-        public int RowCount => _rawData.Count;
-        public int ColCount => _nameToIndexMap.Count;
-
-        private sealed class InMemoryRowWrapper(IReadOnlyDictionary<string, INpOnCell> cells) : INpOnRowWrapper
-        {
-            public IReadOnlyDictionary<string, INpOnCell> GetRowWrapper() => cells;
-        }
-
-        private sealed class InMemoryCollectionWrapper(string[] columns) : INpOnCollectionWrapper
-        {
-            public IEnumerable<string> Keys => columns;
-            public IReadOnlyDictionary<int, INpOnColumnWrapper?> GetColumnWrapperByIndexes(int[] indexes) => new Dictionary<int, INpOnColumnWrapper?>();
-            public IReadOnlyDictionary<string, INpOnColumnWrapper?> GetColumnWrapperByColumnNames(string[]? columnNames = null) => new Dictionary<string, INpOnColumnWrapper?>();
-        }
-
-        private sealed class InMemoryCell(object? value, Type valueType, bool isPrimaryKey) : INpOnCell
-        {
-            public object? ValueAsObject => value;
-            public Type ValueType => valueType;
-            public System.Data.DbType DbType => System.Data.DbType.Object;
-            public string SourceTypeName => valueType.Name;
-            public bool IsPrimaryKey => isPrimaryKey;
-        }
     }
 
     private sealed class EmptyAccountGroupStorageAdapter : IAccountGroupStorageAdapter
@@ -2078,102 +1819,4 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         public IBaseNpOnDbCommand TableActionCommand(INpOnWrapperResult table, ERepositoryAction action, string tableName) => throw new NotImplementedException();
     }
 
-    private sealed class OverriddenCassandraMigration(
-        IPostgresFactoryWrapper pg,
-        ICassandraFactoryWrapper cass)
-        : CassandraMigration(pg, cass, NullLogger<CommonService>.Instance)
-    {
-        public bool WasOverriddenCalled { get; private set; }
-
-        public override Task<CommonResponse> TransferTable()
-        {
-            WasOverriddenCalled = true;
-            var res = new CommonResponse { TotalRow = 77 };
-            res.SetSuccess();
-            return Task.FromResult(res);
-        }
-    }
-
-    private sealed class ConfigurablePgForMigration(int rowsPerTable) : IPostgresFactoryWrapper
-    {
-        public string? FactoryOptionCode => "cfg-pg";
-        public EDb GetDbType() => EDb.Postgres;
-        public Task<INpOnWrapperResult?> BinaryCopy(string tableName, IReadOnlyList<string> columns, IReadOnlyList<object?[]> rows, IReadOnlyList<NpgsqlDbType>? columnTypes = null, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Update<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain => throw new NotImplementedException();
-
-        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand)
-        {
-            if (npOnExecuteCommand.CommandText.Contains("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase))
-            {
-                return Task.FromResult<INpOnWrapperResult?>(
-                    new InMemoryMigrationTableResult(["column_name"], [["id"]], ["column_name"]));
-            }
-            throw new NotImplementedException();
-        }
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
-        {
-            string sql = (dbCommand as NpOnDbCommand)?.CommandText ?? string.Empty;
-            string tableName =
-                sql.Contains("\"acc_srv_account_address\"", StringComparison.OrdinalIgnoreCase) ? "acc_srv_account_address" :
-                sql.Contains("\"acc_srv_account_login\"", StringComparison.OrdinalIgnoreCase) ? "acc_srv_account_login" :
-                "acc_srv_account";
-
-            var rows = new object[rowsPerTable][];
-            for (int i = 0; i < rowsPerTable; i++)
-                rows[i] = [Guid.CreateVersion7(), tableName, i + 1];
-
-            return Task.FromResult<INpOnWrapperResult?>(
-                new InMemoryMigrationTableResult(["id", "table_tag", "status"], rows, ["id"]));
-        }
-
-        public Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null) where T : class => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> ExecuteFuncParams(string funcName, List<INpOnDbCommandParam>? parameters) => throw new NotImplementedException();
-        public Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(IEnumerable<IBaseNpOnDbCommand> commands) => throw new NotImplementedException();
-        public IBaseNpOnDbCommand CommandBuilder<T>(IEnumerable<T> domains, ERepositoryAction actionType, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public IBaseNpOnDbCommand TableActionCommand(INpOnWrapperResult table, ERepositoryAction action, string tableName) => throw new NotImplementedException();
-    }
-
-    private sealed class ConfigurableCassForMigration(string? failOnTable = null) : ICassandraFactoryWrapper
-    {
-        public string? FactoryOptionCode => "cfg-cass";
-        public EDb GetDbType() => EDb.Cassandra;
-        public Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Update<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Merge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Delete<T>(IEnumerable<T> domains) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkCopy(INpOnTableWrapper table, string tableName) => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkCopy<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> BulkMerge<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand)
-        {
-            string cql = (dbCommand as NpOnDbCommand)?.CommandText ?? string.Empty;
-            var res = new NpOnWrapperResult();
-            if (!string.IsNullOrEmpty(failOnTable) && cql.Contains(failOnTable, StringComparison.OrdinalIgnoreCase))
-            {
-                res.SetFail($"Simulated failure on {failOnTable}");
-                return Task.FromResult<INpOnWrapperResult?>(res);
-            }
-            res.SetSuccess();
-            return Task.FromResult<INpOnWrapperResult?>(res);
-        }
-
-        public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();
-        public Task<List<T>> QueryAsync<T>(string queryString, List<INpOnDbCommandParam>? parameters = null) where T : class => throw new NotImplementedException();
-        public Task<INpOnWrapperResult?> ExecuteFuncParams(string funcName, List<INpOnDbCommandParam>? parameters) => throw new NotImplementedException();
-        public Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(IEnumerable<IBaseNpOnDbCommand> commands) => throw new NotImplementedException();
-        public IBaseNpOnDbCommand CommandBuilder<T>(IEnumerable<T> domains, ERepositoryAction actionType, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
-        public IBaseNpOnDbCommand TableActionCommand(INpOnWrapperResult table, ERepositoryAction action, string tableName) => throw new NotImplementedException();
-    }
 }

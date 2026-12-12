@@ -24,10 +24,10 @@ Complete Kubernetes manifests migrated from `Docker/` and `manifests/`, configur
 | `Docker/ScyllaDb/monitoring-compose.yaml`, `RedPanda_Kafka` | `03-search-observability/monitoring-stack.yaml` | `Deployment/prometheus`, `Deployment/alertmanager`, `StatefulSet/loki`, `DaemonSet/promtail`, `Deployment/grafana` | `9090`, `9093`, `3100`, `9080`, `1514`, `3000` |
 | `Docker/Clouflare/docker-compose.yml`, `nginx.conf` | `04-edge-platform/cloudflare-warp-nginx.yaml` | `Deployment/cf-node` (3 replicas), `Deployment/cloudflare-nginx-balancer`, `ConfigMap/cloudflare-nginx-config` | `1080`, `24000` |
 | `Docker/Rancher/docker-compose.yml` | `04-edge-platform/rancher.yaml` | `Deployment/rancher`, `Secret/rancher-secret` | `80`, `443` |
-| `manifests/envoy-3b.yaml` | `05-microservices/envoy-3b-configmap.yaml` | `ConfigMap/npon-envoy-3b-config` (`envoy-sso.yaml`, `envoy-account.yaml`, `envoy-general.yaml`) | `15443`, `15000`, `15004`, `9901` |
+| `manifests/envoy-3b.yaml` | `05-microservices/envoy-3b-configmap.yaml` | `ConfigMap/npon-envoy-3b-config` (`envoy-sso.yaml`, `envoy-account.yaml`, `envoy-query.yaml`) | `15443`, `15000`, `15004`, `9901` |
 | `manifests/sso-controller-deployment.yaml` | `05-microservices/sso-controller.yaml` | `ServiceAccount/sso-controller`, `Deployment/sso-controller` (app + envoy), `Service/sso-controller` | `14023`, `15023`, `15443` |
 | `manifests/account-service-deployment.yaml` | `05-microservices/account-service.yaml` | `ServiceAccount/account-service`, `Deployment/account-service` (app + envoy), `Service/account-service` | `15443`, `40004` |
-| `manifests/general-service-deployment.yaml` | `05-microservices/general-service.yaml` | `ServiceAccount/general-service`, `Deployment/general-service` (app + envoy), `Service/general-service` | `15443`, `40000` |
+| `manifests/query-service-deployment.yaml` | `05-microservices/query-service.yaml` | `ServiceAccount/query-service`, `Deployment/query-service` (app + envoy), `Service/query-service` | `15443`, `40000` |
 
 ---
 
@@ -36,7 +36,7 @@ Complete Kubernetes manifests migrated from `Docker/` and `manifests/`, configur
 Each microservice pod mounts `/certs/{ca.crt, svid.crt, svid.key}` from Secrets:
 - `npon-mesh-certs-sso` (SAN URI: `spiffe://cluster.local/ns/npon-v2/sa/sso-controller`)
 - `npon-mesh-certs-account` (SAN URI: `spiffe://cluster.local/ns/npon-v2/sa/account-service`)
-- `npon-mesh-certs-general` (SAN URI: `spiffe://cluster.local/ns/npon-v2/sa/general-service`)
+- `npon-mesh-certs-query` (SAN URI: `spiffe://cluster.local/ns/npon-v2/sa/query-service`)
 
 Create them via cert-manager / SPIRE or OpenSSL for local testing:
 
@@ -48,8 +48,8 @@ kubectl -n npon-v2 create secret generic npon-mesh-certs-sso \
   --from-file=ca.crt=./ca.crt --from-file=svid.crt=./sso.crt --from-file=svid.key=./sso.key
 kubectl -n npon-v2 create secret generic npon-mesh-certs-account \
   --from-file=ca.crt=./ca.crt --from-file=svid.crt=./account.crt --from-file=svid.key=./account.key
-kubectl -n npon-v2 create secret generic npon-mesh-certs-general \
-  --from-file=ca.crt=./ca.crt --from-file=svid.crt=./general.crt --from-file=svid.key=./general.key
+kubectl -n npon-v2 create secret generic npon-mesh-certs-query \
+  --from-file=ca.crt=./ca.crt --from-file=svid.crt=./query.crt --from-file=svid.key=./query.key
 ```
 
 ---

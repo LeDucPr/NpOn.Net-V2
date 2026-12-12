@@ -2,7 +2,10 @@
 
 namespace Controllers.NpOn.SSO.OutputModels;
 
-public class AccountInfoDetailOutputModel
+/// <summary>
+/// Detailed account profile output DTO returned by SSO gateway endpoints.
+/// </summary>
+public sealed record AccountInfoDetailOutputModel
 {
     public Guid Id { get; set; }
     public required Guid AccountId { get; set; }

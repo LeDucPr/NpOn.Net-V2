@@ -1,0 +1,96 @@
+# ==============================================================================
+# MSSQL (Per-Session Ephemeral Test Pod) — Namespace: npon-data
+# Service DNS: mssql.npon-data.svc.cluster.local:1433 (ClusterIP)
+# Usage:
+#   kubectl apply -f Kubernetes/01-npon-data/per-session/mssql.yaml
+#   kubectl -n npon-data wait --for=condition=ready pod -l app=mssql --timeout=180s
+#   kubectl -n npon-data port-forward svc/mssql 1433:1433
+# Teardown:
+#   kubectl delete -f Kubernetes/01-npon-data/per-session/mssql.yaml
+# ==============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: mssql
+  namespace: npon-data
+  labels:
+    app: mssql
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+    npon.session: ephemeral
+spec:
+  type: ClusterIP
+  selector:
+    app: mssql
+  ports:
+    - name: mssql
+      port: 1433
+      targetPort: 1433
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mssql
+  namespace: npon-data
+  labels:
+    app: mssql
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+    npon.session: ephemeral
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mssql
+  template:
+    metadata:
+      labels:
+        app: mssql
+        app.kubernetes.io/part-of: npon-v2
+        npon.tier: data
+        npon.session: ephemeral
+    spec:
+      containers:
+        - name: mssql
+          image: mcr.microsoft.com/mssql/server:2022-latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 1433
+              name: mssql
+          env:
+            - name: ACCEPT_EULA
+              value: "Y"
+            - name: MSSQL_PID
+              value: "Developer"
+            - name: MSSQL_SA_PASSWORD
+              value: "NpOn@StrongPass2026!"
+            - name: TZ
+              value: "UTC"
+          volumeMounts:
+            - name: mssql-data
+              mountPath: /var/opt/mssql
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - /opt/mssql-tools18/bin/sqlcmd -S 127.0.0.1 -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" || /opt/mssql-tools/bin/sqlcmd -S 127.0.0.1 -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "SELECT 1"
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 18
+          livenessProbe:
+            tcpSocket:
+              port: 1433
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "2Gi"
+            limits:
+              cpu: "2000m"
+              memory: "3Gi"
+      volumes:
+        - name: mssql-data
+          emptyDir: {}

@@ -20,7 +20,7 @@ Write-Host "--- Detected Host IP: $env:HOST_IP ---" -ForegroundColor Yellow
 # Danh sách các folder chứa project
 $projects = @(
     "MicroServices\Account\Service\NpOn.AccountService",
-    "MicroServices/General/Service/NpOn.GeneralService",
+    "MicroServices/Query/Service/NpOn.QueryService",
     "Controllers/NpOn.SSO"
 )
 

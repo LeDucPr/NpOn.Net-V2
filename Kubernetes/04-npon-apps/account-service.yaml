@@ -37,62 +37,62 @@ spec:
             - containerPort: 40104
               name: metrics
           env:
-            - name: AppName
+            - name: App__Name
               value: "AccountService"
             - name: TrackerServiceName
               value: "AccountService"
             - name: ASPNETCORE_URLS
               value: "http://+:40004"
-            - name: HostDomain
+            - name: Host__Domain
               value: "http://0.0.0.0"
-            - name: HostPort
+            - name: Host__Port
               value: "40004"
             - name: MetricsPort
               value: "40104"
-            - name: IsStartAsync
+            - name: App__IsStartAsync
               value: "false"
-            - name: GeneralServiceUrl
-              value: "http://general-service.npon-apps.svc.cluster.local:40000"
-            - name: AccountServiceUrl
+            - name: ServiceUrls__Query
+              value: "http://query-service.npon-apps.svc.cluster.local:40000"
+            - name: ServiceUrls__Account
               value: "http://account-service.npon-apps.svc.cluster.local:40004"
-            - name: TrackerServiceUrl
+            - name: ServiceUrls__Tracker
               value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
-            - name: IsUseTrackerLogPipeline
+            - name: Observability__Tracker__Enabled
               value: "true"
-            - name: TrackerLogCapturePayload
+            - name: Observability__Tracker__CapturePayload
               value: "true"
-            - name: IsUsePostgres
+            - name: Databases__Postgres__Enabled
               value: "true"
-            - name: PostgresConnectionString
+            - name: Databases__Postgres__ConnectionString
               value: "Host=postgres.npon-data.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=account;"
             - name: ConnectionString
               value: "Host=postgres.npon-data.svc.cluster.local;Port=5432;Username=postgres;Password=password;Database=account;"
-            - name: IsUseRedisCache
+            - name: Databases__Redis__Enabled
               value: "true"
-            - name: RedisConnectString
+            - name: Databases__Redis__ConnectionString
               value: "dragonfly.npon-messaging.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
-            - name: IsUseRabbitMq
+            - name: Messaging__RabbitMq__Enabled
               value: "true"
-            - name: RabbitMqConnection
+            - name: Messaging__RabbitMq__ConnectionString
               value: "amqp://rabbitmq:password@rabbitmq.npon-messaging.svc.cluster.local:5672/"
-            - name: RabbitMqExchangeName
+            - name: Messaging__RabbitMq__ExchangeName
               value: "NpOn_V2.AccountService"
-            - name: IsUseKafka
+            - name: Messaging__Kafka__Enabled
               value: "true"
-            - name: KafkaConnection
+            - name: Messaging__Kafka__BootstrapServers
               value: "redpanda.npon-messaging.svc.cluster.local:9092"
-            - name: KafkaTopicName
+            - name: Messaging__Kafka__TopicName
               value: "NpOn_V2.AccountService"
-            - name: SaslUsername
+            - name: Messaging__Kafka__Sasl__Username
               value: "npon_admin"
-            - name: SaslPassword
+            - name: Messaging__Kafka__Sasl__Password
               value: "npon_admin_pass"
-            - name: LoginTokenExpiresTime
+            - name: Auth__Jwt__LoginTokenExpiresMinutes
               value: "480"
-            - name: RefreshTokenExpiredTime
+            - name: Auth__Jwt__RefreshTokenExpiresMinutes
               value: "16"
-            - name: InterServiceAllowedIdentities
-              value: "SSO,AccountService,GeneralService,TrackerService"
+            - name: InterService__AllowedIdentities
+              value: "SSO,AccountService,QueryService,TrackerService"
           envFrom:
             - configMapRef:
                 name: npon-common-config

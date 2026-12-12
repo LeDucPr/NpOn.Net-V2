@@ -4,8 +4,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 
+/// <summary>
+/// Read model representing a registered controller permission row from <c>acc_srv_account_permission_controller</c>.
+/// </summary>
 [ProtoContract]
-public class AccountPermissionControllerRModel : BaseAccountRModelFromGrpcTable
+public sealed record AccountPermissionControllerRModel : BaseAccountRModelFromGrpcTable
 {
     [ProtoMember(1)] public required string HostCode { get; set; }
     [ProtoMember(2)] public required Guid VersionId { get; set; }

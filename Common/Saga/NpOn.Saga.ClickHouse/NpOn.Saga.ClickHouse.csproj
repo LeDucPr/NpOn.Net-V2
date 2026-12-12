@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Saga.ClickHouse</PackageId>
+        <AssemblyName>NpOn.Saga.ClickHouse</AssemblyName>
+        <RootNamespace>Common.Extensions.NpOn.Saga</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data.Abstractions\NpOn.Data.Abstractions.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data\NpOn.Data.csproj" />
+        <ProjectReference Include="..\..\DataProviders\NpOn.Data.ClickHouse\NpOn.Data.ClickHouse.csproj" />
+        <ProjectReference Include="..\NpOn.Saga\NpOn.Saga.csproj" />
+    </ItemGroup>
+
+</Project>

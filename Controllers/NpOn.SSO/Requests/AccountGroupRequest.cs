@@ -2,7 +2,10 @@
 
 namespace Controllers.NpOn.SSO.Requests;
 
-public class AccountGroupAddOrChangeRequest
+/// <summary>
+/// Request payload to create or update an account group and its members.
+/// </summary>
+public sealed record AccountGroupAddOrChangeRequest
 {
     public Guid? GroupId { get; set; }
     public Guid Leader { get; set; }
@@ -11,13 +14,19 @@ public class AccountGroupAddOrChangeRequest
     public EAccountGroupType[]? GroupTypes { get; set; }
 }
 
-public class AccountGroupCopyRequest
+/// <summary>
+/// Request payload to clone an existing account group into target configurations.
+/// </summary>
+public sealed record AccountGroupCopyRequest
 {
     public Guid GroupIdNeedCopy { get; set; }
     public required AccountGroupCopyComponentRequest[] Components { get; set; }
 }
 
-public class AccountGroupCopyComponentRequest
+/// <summary>
+/// Target group configuration entry inside <see cref="AccountGroupCopyRequest"/>.
+/// </summary>
+public sealed record AccountGroupCopyComponentRequest
 {
     public required Guid Leader { get; set; }
     public string? GroupName { get; set; }
@@ -26,7 +35,10 @@ public class AccountGroupCopyComponentRequest
     public required EAccountGroupType[] GroupTypes { get; set; }
 }
 
-public class AccountGroupDeleteRequest
+/// <summary>
+/// Request payload to delete an account group or specific group members.
+/// </summary>
+public sealed record AccountGroupDeleteRequest
 {
     public required Guid GroupId { get; set; }
     public Guid Leader { get; set; }

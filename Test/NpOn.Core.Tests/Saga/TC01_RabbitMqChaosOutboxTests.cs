@@ -308,9 +308,10 @@ public sealed class TC01_RabbitMqChaosOutboxTests(ITestOutputHelper output)
                 });
             await consumer.StartAsync();
 
+            using var relayTransport = new RabbitMqSagaOutboxTransport(resilientRmqConn);
             using var relayWorker = new SagaOutboxRelayWorker(
-                pgFactory,
-                resilientRmqConn,
+                new PostgresSagaOutboxStore(pgFactory),
+                relayTransport,
                 new SagaOutboxRelayOptions
                 {
                     ExchangeName = exchangeName,
@@ -448,7 +449,7 @@ public sealed class TC01_RabbitMqChaosOutboxTests(ITestOutputHelper output)
         public async Task<AccountLoginRModel?> AccountLoginInfoGetBySessionId(string sessionId) => null;
     }
 
-    private sealed class NoOpPermissionService : IAccountPermissionService
+    private sealed class NoOpPermissionService : IAccountPermissionInternalService
     {
         public Task<CommonResponse<AccountPermissionExceptionRModel[]?>> AccountPermissionExceptionQuickGetByAccountId(
             AccountPermissionExceptionGetByAccountIdQuery exceptionGetByAccountIdQuery) => throw new NotImplementedException();

@@ -16,20 +16,21 @@
 
 
     <ItemGroup>
-        <PackageReference Include="FluentValidation"/>
-        <PackageReference Include="Microsoft.AspNetCore.OpenApi"/>
-        <PackageReference Include="protobuf-net.Grpc.Reflection"/>
-        <PackageReference Include="NpOn.AddGrpcAppExtUse" />
-        <PackageReference Include="NpOn.TokenValidatorExtUse" />
-        <PackageReference Include="NpOn.CommonHttpApplication" />
-        <PackageReference Include="NpOn.CommonEnums" />
-        <PackageReference Include="NpOn.CommonGrpcContract" />
-        <PackageReference Include="NpOn.CommonInternalCache" />
-        <PackageReference Include="NpOn.CommonMode" />
-        <PackageReference Include="NpOn.Account.Proto" />
-        <PackageReference Include="NpOn.Sso.Proto" />
-        <PackageReference Include="NpOn.TrackerLogAppExtUse" />
-        <PackageReference Include="NpOn.Tracker.Proto" />
+        <PackageReference Include="FluentValidation" />
+        <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+        <PackageReference Include="protobuf-net.Grpc.Reflection" />
+        <PackageReference Include="NpOn.Core" />
+        <PackageReference Include="NpOn.Grpc" />
+        <PackageReference Include="NpOn.Hosting.AspNetCore" />
+        <PackageReference Include="NpOn.Security.Jwt" />
+        <PackageReference Include="NpOn.Observability.Tracker" />
+        <PackageReference Include="NpOn.IAccountService" />
+        <PackageReference Include="NpOn.AccountServiceCommand" />
+        <PackageReference Include="NpOn.AccountServiceReadModel" />
+        <PackageReference Include="NpOn.ITrackerService" />
+        <PackageReference Include="NpOn.TrackerServiceCommand" />
+        <PackageReference Include="NpOn.AccountEnum" />
+        <PackageReference Include="NpOn.ShareAccountConstant" />
     </ItemGroup>
 
     <ItemGroup>

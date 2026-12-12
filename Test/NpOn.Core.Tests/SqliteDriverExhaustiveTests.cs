@@ -31,7 +31,7 @@ public class SqliteEdgePayloadDto
     public List<string> Tags { get; set; } = new();
 }
 
-public class SqliteAllTypesRModel : NpOnBaseGrpcObject
+public sealed record SqliteAllTypesRModel : NpOnBaseGrpcObject
 {
     public sbyte ColInt8 { get; set; }
     public short ColInt16 { get; set; }

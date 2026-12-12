@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Common.Extensions.NpOn.CommonBaseDomain.Attributes;
 using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.HandleFlow.Attributes;
@@ -36,6 +37,11 @@ public record SystemLog : BaseTrackerDomain
     [Field("output_summary")] public string? OutputSummary { get; set; }
     [Field("client_ip")] public string? ClientIp { get; set; }
     [Field("account_id")] public string? AccountId { get; set; }
+    [Field("span_id")] public string? SpanId { get; set; }
+    [Field("parent_span_id")] public string? ParentSpanId { get; set; }
+    [Field("target_service")] public string? TargetService { get; set; }
+    [Field("target_endpoint")] public string? TargetEndpoint { get; set; }
+    [Field("attributes_json")] public string? AttributesJson { get; set; }
 
     public SystemLog()
     {
@@ -73,6 +79,11 @@ public record SystemLog : BaseTrackerDomain
         OutputSummary = rModel.OutputSummary;
         ClientIp = rModel.ClientIp;
         AccountId = rModel.AccountId;
+        SpanId = rModel.SpanId;
+        ParentSpanId = rModel.ParentSpanId;
+        TargetService = rModel.TargetService;
+        TargetEndpoint = rModel.TargetEndpoint;
+        AttributesJson = rModel.AttributesJson;
     }
 
     public SystemLog(TrackerLogAddCommand command)
@@ -106,5 +117,20 @@ public record SystemLog : BaseTrackerDomain
         OutputSummary = command.OutputSummary;
         ClientIp = command.ClientIp;
         AccountId = command.AccountId;
+        SpanId = command.SpanId;
+        ParentSpanId = command.ParentSpanId;
+        TargetService = command.TargetService;
+        TargetEndpoint = command.TargetEndpoint;
+        AttributesJson = !string.IsNullOrWhiteSpace(command.AttributesJson)
+            ? command.AttributesJson
+            : SerializeAttributes(command.Attributes);
+    }
+
+    private static string SerializeAttributes(Dictionary<string, string>? attributes)
+    {
+        if (attributes is not { Count: > 0 })
+            return string.Empty;
+
+        return JsonSerializer.Serialize(attributes);
     }
 }

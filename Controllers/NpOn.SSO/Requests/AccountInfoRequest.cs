@@ -1,9 +1,12 @@
-﻿using MicroServices.Account.Definitions.NpOn.AccountEnum;
-using NpOn.Protos.Account.V1;
+﻿using MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
+using MicroServices.Account.Definitions.NpOn.AccountEnum;
 
 namespace Controllers.NpOn.SSO.Requests;
 
-public class AccountInfoAddOrChangeRequest
+/// <summary>
+/// Request payload to create or update account profile and default address details.
+/// </summary>
+public sealed record AccountInfoAddOrChangeRequest
 {
     public Guid? Id { get; set; }
     public string? FullName { get; set; }
@@ -28,7 +31,10 @@ public class AccountInfoAddOrChangeRequest
     public string? AddressLine { get; set; }
 }
 
-public class AccountAddressesAddOrChangeRequest
+/// <summary>
+/// Request payload to add or update an account address record.
+/// </summary>
+public sealed record AccountAddressesAddOrChangeRequest
 {
     public Guid? CountryId { get; set; }
     public Guid? ProvinceId { get; set; }
@@ -40,50 +46,47 @@ public class AccountAddressesAddOrChangeRequest
 
 public static class AccountInfoAddOrChangeRequestExtensions
 {
-    public static AccountInfoAddOrChangeCommand ToProtoCommand(
+    public static AccountInfoAddOrChangeCommand ToCommand(
         this AccountInfoAddOrChangeRequest request,
         string accountIdString)
     {
-        var cmd = new AccountInfoAddOrChangeCommand
+        return new AccountInfoAddOrChangeCommand
         {
-            AccountId = accountIdString
+            AccountId = accountIdString,
+            FullName = request.FullName,
+            DateOfBirth = request.DateOfBirth,
+            Gender = request.Gender,
+            Occupation = request.Occupation,
+            MaritalStatus = request.MaritalStatus,
+            Bio = request.Bio,
+            Website = request.Website,
+            SocialLinks = request.SocialLinks,
+            IdentificationNumber = request.IdentificationNumber,
+            PassportNumber = request.PassportNumber,
+            TaxCode = request.TaxCode,
+            CompanyName = request.CompanyName,
+            CompanyAddress = request.CompanyAddress,
+            CountryId = request.CountryId,
+            ProvinceId = request.ProvinceId,
+            DistrictId = request.DistrictId,
+            WardId = request.WardId,
+            AddressLine = request.AddressLine
         };
-        if (request.FullName != null) cmd.FullName = request.FullName;
-        if (request.DateOfBirth.HasValue)
-            cmd.DateOfBirthUnixMs = new DateTimeOffset(DateTime.SpecifyKind(request.DateOfBirth.Value, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
-        if (request.Gender.HasValue) cmd.Gender = (int)request.Gender.Value;
-        if (request.Occupation != null) cmd.Occupation = request.Occupation;
-        if (request.MaritalStatus != null) cmd.MaritalStatus = request.MaritalStatus;
-        if (request.Bio != null) cmd.Bio = request.Bio;
-        if (request.Website != null) cmd.Website = request.Website;
-        if (request.SocialLinks != null) cmd.SocialLinks = request.SocialLinks;
-        if (request.IdentificationNumber != null) cmd.IdentificationNumber = request.IdentificationNumber;
-        if (request.PassportNumber != null) cmd.PassportNumber = request.PassportNumber;
-        if (request.TaxCode != null) cmd.TaxCode = request.TaxCode;
-        if (request.CompanyName != null) cmd.CompanyName = request.CompanyName;
-        if (request.CompanyAddress != null) cmd.CompanyAddress = request.CompanyAddress;
-        if (request.CountryId.HasValue) cmd.CountryId = request.CountryId.Value.ToString();
-        if (request.ProvinceId.HasValue) cmd.ProvinceId = request.ProvinceId.Value.ToString();
-        if (request.DistrictId.HasValue) cmd.DistrictId = request.DistrictId.Value.ToString();
-        if (request.WardId.HasValue) cmd.WardId = request.WardId.Value.ToString();
-        if (request.AddressLine != null) cmd.AddressLine = request.AddressLine;
-        return cmd;
     }
 
-    public static AccountAddressAddOrChangeCommand ToProtoCommand(
+    public static AccountAddressAddOrChangeCommand ToCommand(
         this AccountAddressesAddOrChangeRequest request,
         Guid accountId)
     {
-        var cmd = new AccountAddressAddOrChangeCommand
+        return new AccountAddressAddOrChangeCommand
         {
-            AccountId = accountId.ToString(),
-            AddressType = (int)request.AddressType
+            AccountId = accountId,
+            AddressType = request.AddressType,
+            CountryId = request.CountryId,
+            ProvinceId = request.ProvinceId,
+            DistrictId = request.DistrictId,
+            WardId = request.WardId,
+            AddressLine = request.AddressLine
         };
-        if (request.CountryId.HasValue) cmd.CountryId = request.CountryId.Value.ToString();
-        if (request.ProvinceId.HasValue) cmd.ProvinceId = request.ProvinceId.Value.ToString();
-        if (request.DistrictId.HasValue) cmd.DistrictId = request.DistrictId.Value.ToString();
-        if (request.WardId.HasValue) cmd.WardId = request.WardId.Value.ToString();
-        if (request.AddressLine != null) cmd.AddressLine = request.AddressLine;
-        return cmd;
     }
 }

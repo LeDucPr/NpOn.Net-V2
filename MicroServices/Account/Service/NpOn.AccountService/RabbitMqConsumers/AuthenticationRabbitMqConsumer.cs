@@ -33,8 +33,7 @@ public class AccountSaveLoginRabbitMqConsumer(
                 return;
             }
 
-            var decorator = new SagaInboxConsumerDecorator<AccountSaveLoginEvent>(
-                inboxStore,
+            var decorator = inboxStore.DecorateWithInbox<AccountSaveLoginEvent>(
                 static (evt, delivery) => new SagaInboxEnvelope(
                     EntityType: delivery?.TryGetHeaderString("x-entity-type") ?? "acc_srv_account_login",
                     EntityKey: delivery?.TryGetHeaderString("x-entity-key") ?? evt.SessionId,
@@ -84,8 +83,7 @@ public class AccountSaveLogoutRabbitMqConsumer(
                 return;
             }
 
-            var decorator = new SagaInboxConsumerDecorator<AccountSaveLogoutEvent>(
-                inboxStore,
+            var decorator = inboxStore.DecorateWithInbox<AccountSaveLogoutEvent>(
                 static (evt, delivery) => new SagaInboxEnvelope(
                     EntityType: delivery?.TryGetHeaderString("x-entity-type") ?? "acc_srv_account_login",
                     EntityKey: delivery?.TryGetHeaderString("x-entity-key") ?? evt.SessionId,

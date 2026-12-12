@@ -47,6 +47,10 @@ public record AccountAddress : BaseAccountDomain
     [Field("updated_at")]
     public DateTime? UpdatedAt { get; set; }
 
+    public AccountAddress()
+    {
+    }
+
     public AccountAddress(AccountAddressAddOrChangeCommand command)
     {
         AccountId = command.AccountId.AsDefaultGuid();

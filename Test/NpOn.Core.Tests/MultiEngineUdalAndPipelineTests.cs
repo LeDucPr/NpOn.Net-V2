@@ -26,8 +26,8 @@ using Common.Extensions.NpOn.Saga.Reconciliation;
 using Common.Infrastructures.DbFactories.NpOn.CassandraFactory;
 using Common.Infrastructures.DbFactories.NpOn.ClickHouseFactory;
 using Common.Infrastructures.DbFactories.NpOn.DuckDbFactory;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory;
-using Common.Infrastructures.DbFactories.NpOn.GenericDbFactory.FactoryResults;
+using Common.Infrastructures.DbFactories.NpOn.SqliteFactory;
+using Common.Infrastructures.DbFactories.NpOn.SqliteFactory.FactoryResults;
 using Common.Infrastructures.DbFactories.NpOn.MongoDbFactory;
 using Common.Infrastructures.DbFactories.NpOn.MssqlFactory;
 using Common.Infrastructures.DbFactories.NpOn.MySqlFactory;
@@ -207,20 +207,28 @@ public sealed class MultiEngineUdalAndPipelineTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task GenericDbDriverFactory_ShouldSupport_YugaBytePg_MySql_DuckDb_Sqlite()
+    public async Task NpOnDbFactoryRegistry_ShouldSupport_YugaBytePg_MySql_DuckDb_Sqlite()
     {
-        var ybFactory = new GenericDbDriverFactory(EDb.YugaBytePg, new YugaByteConnectOption().SetConnectionString("Host=localhost;Port=5433;Username=yb;Password=yb;"), 0);
+        var registry = new NpOnDbFactoryRegistry(
+        [
+            new YugaByteProviderRegistration(),
+            new MySqlProviderRegistration(),
+            new DuckDbProviderRegistration(),
+            new SqliteProviderRegistration()
+        ]);
+
+        var ybFactory = registry.CreateDriverFactory(EDb.YugaBytePg, new YugaByteConnectOption().SetConnectionString("Host=localhost;Port=5433;Username=yb;Password=yb;"), 0);
         Assert.Equal(EDb.YugaBytePg, ybFactory.GetDbType());
 
-        var mysqlFactory = new GenericDbDriverFactory(EDb.MySql, new MySqlConnectOption().SetConnectionString("Server=localhost;Database=np_on_db;Uid=root;Pwd=root;"), 0);
+        var mysqlFactory = registry.CreateDriverFactory(EDb.MySql, new MySqlConnectOption().SetConnectionString("Server=localhost;Database=np_on_db;Uid=root;Pwd=root;"), 0);
         Assert.Equal(EDb.MySql, mysqlFactory.GetDbType());
 
-        var duckFactory = new GenericDbDriverFactory(EDb.DuckDb, new DuckDbConnectOptions().SetConnectionString("DataSource=:memory:"), 1);
+        var duckFactory = registry.CreateDriverFactory(EDb.DuckDb, new DuckDbConnectOptions().SetConnectionString("DataSource=:memory:"), 1);
         Assert.Equal(EDb.DuckDb, duckFactory.GetDbType());
         await duckFactory.OpenConnections(1);
         Assert.IsType<DuckDbDriver>(duckFactory.FirstValidConnection?.Driver);
 
-        var sqliteFactory = new GenericDbDriverFactory(EDb.Sqlite, new SqliteConnectOptions().SetConnectionString("Data Source=:memory:"), 1);
+        var sqliteFactory = registry.CreateDriverFactory(EDb.Sqlite, new SqliteConnectOptions().SetConnectionString("Data Source=:memory:"), 1);
         Assert.Equal(EDb.Sqlite, sqliteFactory.GetDbType());
         await sqliteFactory.OpenConnections(1);
         Assert.IsType<SqliteDriver>(sqliteFactory.FirstValidConnection?.Driver);
@@ -579,6 +587,7 @@ public sealed class MultiEngineUdalAndPipelineTests(ITestOutputHelper output)
     {
         public string? FactoryOptionCode => "fake";
         public EDb GetDbType() => EDb.Postgres;
+        public Task<INpOnWrapperResult?> Execute(NpOnDbExecuteCommand npOnExecuteCommand) => Task.FromResult<INpOnWrapperResult?>(null);
         public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand) => Task.FromResult<INpOnWrapperResult?>(null);
         public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => Task.FromResult<INpOnWrapperResult?>(null);
         public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => Task.FromResult(new List<T>());
@@ -926,7 +935,7 @@ public sealed class MultiEngineUdalAndPipelineTests(ITestOutputHelper output)
             });
     }
 
-    private sealed class NonAdapterBulkSqliteWrapper(GenericDbDriverFactory factory)
+    private sealed class NonAdapterBulkSqliteWrapper(SqliteDriverFactory factory)
         : BaseDbFactoryWrapper(factory), IBulkCapableFactoryWrapper
     {
         public Task<INpOnWrapperResult?> Add<T>(IEnumerable<T> domains, bool isUseDefaultWhenNull = false) where T : BaseDomain => throw new NotImplementedException();
@@ -985,7 +994,7 @@ public sealed class MultiEngineUdalAndPipelineTests(ITestOutputHelper output)
         {
             var sqliteOpt = new SqliteConnectOptions();
             sqliteOpt.SetConnectionString($"Data Source={sqlitePath};Pooling=False;");
-            var sqliteFactory = new GenericDbDriverFactory(EDb.Sqlite, sqliteOpt, connectionNumber: 2);
+            var sqliteFactory = new SqliteDriverFactory(sqliteOpt, connectionNumber: 2);
             var nonAdapterWrapper = new NonAdapterBulkSqliteWrapper(sqliteFactory);
 
             await nonAdapterWrapper.ExecuteAsync(

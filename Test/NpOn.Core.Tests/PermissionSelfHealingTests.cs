@@ -44,8 +44,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Tokens;
-using ProtoAccount = NpOn.Protos.Account.V1;
 using StackExchange.Redis;
+using MicroServices.Account.Service.NpOn.IAccountService;
 using AccountDomain = MicroServices.Account.Contracts.NpOn.AccountServiceDomain.Domains.Account;
 
 namespace NpOn.Core.Tests;
@@ -112,26 +112,24 @@ public class PermissionSelfHealingTests
         }
 
         public AuthenService CreateGatewayAuthenService() =>
-            new(new InProcessAuthenticationProtoClient(AuthServiceBackend));
+            new(new Controllers.NpOn.SSO.Security.AccountGrpcSessionClient(AuthServiceBackend));
 
         public PermissionService CreateGatewayPermissionService(
             IReadOnlyList<ActionDescriptor> descriptors,
             bool failSync = false) =>
             new(
                 CreateContextService(),
-                new InProcessAccountPermissionProtoClient(PermissionServiceBackend, failSync),
+                new Controllers.NpOn.SSO.Security.AccountGrpcPermissionSyncClient(
+                    new InProcessAccountPermissionServiceProxy(PermissionServiceBackend, failSync)),
                 new StaticActionDescriptorCollectionProvider(descriptors),
                 NullLogger<PermissionService>.Instance);
 
         public ContextService CreateContextService(HttpContext? httpContext = null)
         {
             var accessor = new HttpContextAccessor { HttpContext = httpContext };
-            var services = new ServiceCollection().BuildServiceProvider();
             return new ContextService(
                 NullLogger<ContextService>.Instance,
                 accessor,
-                services,
-                CreateGatewayAuthenService(),
                 new NoOpLogAction());
         }
     }
@@ -970,7 +968,7 @@ public class PermissionSelfHealingTests
         PermissionRequiredAttribute? requiredAttr)
     {
         var metadata = new List<object>();
-        var cad = BuildControllerDescriptor(controller, action, controllerAttr?.GetAllPermissionAsOne ?? EPermission.Unknown, requiredAttr);
+        var cad = BuildControllerDescriptor(controller, action, (EPermission)(controllerAttr?.GetAllPermissionAsOne ?? 0L), requiredAttr);
         metadata.Add(cad);
         if (controllerAttr != null) metadata.Add(controllerAttr);
         if (requiredAttr != null) metadata.Add(requiredAttr);
@@ -1327,6 +1325,7 @@ public class PermissionSelfHealingTests
         public Task<INpOnWrapperResult?> CustomizeCommandAsBaseResult(INpOnDbCommand command) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> Publish(string channel) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> Subscribe(Common.Extensions.NpOn.BaseDbFactory.Broadcasts.BaseBroadcastMessage message) => throw new NotImplementedException();
+        public Task<INpOnWrapperResult?> Execute(Common.Extensions.NpOn.CommonDb.DbCommands.NpOnDbExecuteCommand npOnExecuteCommand) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> ExecuteAsync(IBaseNpOnDbCommand dbCommand) => throw new NotImplementedException();
         public Task<INpOnWrapperResult?> ExecuteAsync(string queryString, List<INpOnDbCommandParam> parameters) => throw new NotImplementedException();
         public Task<List<T>> QueryAsync<T>(IBaseNpOnDbCommand dbCommand) where T : class => throw new NotImplementedException();
@@ -1413,68 +1412,35 @@ public class PermissionSelfHealingTests
         public Task<Dictionary<IBaseNpOnDbCommand, INpOnWrapperResult>?> ExecuteWithTransaction(IEnumerable<IBaseNpOnDbCommand> commands) => throw new NotImplementedException();
     }
 
-    private sealed class InProcessAuthenticationProtoClient(AuthenticationService backend)
-        : ProtoAccount.AuthenticationProtoService.AuthenticationProtoServiceClient
+    private sealed class InProcessAccountPermissionServiceProxy(AccountPermissionService backend, bool failSync)
+        : IAccountPermissionService
     {
-        public override AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto> IsValidLogonPermissionExceptionControllersAsync(
-            ProtoAccount.AccountPermissionExceptionCachingCheckValidQuery request, CallOptions options)
-        {
-            var task = backend.IsValidLogonPermissionExceptionControllers(
-                new AccountPermissionExceptionCachingCheckValidQuery
-                {
-                    AccountId = request.AccountId,
-                    ControllerCode = request.ControllerCode,
-                    IsHasBasePermission = request.IsHasBasePermission
-                }).ContinueWith(t => new ProtoAccount.CommonBoolResponseProto { Status = t.Result.Status, Data = t.Result.Data });
-
-            return new AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto>(
-                task, Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
-        }
-    }
-
-    private sealed class InProcessAccountPermissionProtoClient(AccountPermissionService backend, bool failSync)
-        : ProtoAccount.AccountPermissionProtoService.AccountPermissionProtoServiceClient
-    {
-        public override AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto> SyncPermissionWithControllerAsync(
-            ProtoAccount.AccountPermissionControllersSyncCommand request, CallOptions options)
+        public Task<CommonResponse<bool>> SyncPermissionWithController(AccountPermissionControllerAddOrChangeCommand[] commands)
         {
             if (failSync)
             {
-                return new AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto>(
-                    Task.FromResult(new ProtoAccount.CommonBoolResponseProto { Status = false, Data = false, ErrorMessages = { "Simulated sync failure" } }),
-                    Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
+                var failed = new CommonResponse<bool>();
+                failed.SetFail("Simulated sync failure");
+                return Task.FromResult(failed);
             }
 
-            var cmds = request.Items.Select(x => new AccountPermissionControllerAddOrChangeCommand
-            {
-                HostCode = x.HostCode,
-                VersionId = Guid.TryParse(x.VersionId, out var vid) ? vid : Guid.Empty,
-                ControllerName = x.ControllerName,
-                Permission = (EPermission)x.Permission,
-                Description = x.HasDescription ? x.Description : null,
-                RequiredPermission = x.HasRequiredPermission ? (EPermission)x.RequiredPermission : null
-            }).ToArray();
-
-            var task = backend.SyncPermissionWithController(cmds)
-                .ContinueWith(t => new ProtoAccount.CommonBoolResponseProto { Status = t.Result.Status, Data = t.Result.Data });
-
-            return new AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto>(
-                task, Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
+            return backend.SyncPermissionWithController(commands);
         }
 
-        public override AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto> ClearOldControllersVersionAsync(
-            ProtoAccount.AccountPermissionControllerDeleteByHostCodeAndVersionIdCommand request, CallOptions options)
-        {
-            var task = backend.ClearOldControllersVersion(
-                new AccountPermissionControllerDeleteByHostCodeAndVersionIdCommand
-                {
-                    HostCode = request.HostCode,
-                    VersionId = Guid.TryParse(request.VersionId, out var vid) ? vid : Guid.Empty
-                }).ContinueWith(t => new ProtoAccount.CommonBoolResponseProto { Status = t.Result.Status, Data = t.Result.Data });
+        public Task<CommonResponse<bool>> ClearOldControllersVersion(AccountPermissionControllerDeleteByHostCodeAndVersionIdCommand command)
+            => backend.ClearOldControllersVersion(command);
 
-            return new AsyncUnaryCall<ProtoAccount.CommonBoolResponseProto>(
-                task, Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
-        }
+        public Task<CommonResponse<AccountPermissionExceptionRModel[]?>> AccountPermissionExceptionQuickGetByAccountId(
+            AccountPermissionExceptionGetByAccountIdQuery query)
+            => backend.AccountPermissionExceptionQuickGetByAccountId(query);
+
+        public Task<CommonResponse<bool>> AddOrChangeAccountPermissionException(
+            AccountPermissionExceptionAddOrChangeCommand[] commands)
+            => backend.AddOrChangeAccountPermissionException(commands);
+
+        public Task<CommonResponse<bool>> AddOrChangeManyAccountPermissionException(
+            AccountPermissionExceptionAddOrChangeManyCommand command)
+            => backend.AddOrChangeManyAccountPermissionException(command);
     }
 
     private sealed class StaticActionDescriptorCollectionProvider(IReadOnlyList<ActionDescriptor> items)

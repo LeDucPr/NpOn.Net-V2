@@ -8,10 +8,10 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="NpOn.CommonGrpcCall" />
-        <PackageReference Include="NpOn.CommonGrpcContract" />
-        <PackageReference Include="protobuf-net.Core"/>
-        <PackageReference Include="System.ServiceModel.Primitives"/>
+        <PackageReference Include="NpOn.Grpc" />
+        <PackageReference Include="NpOn.Observability.Tracker" />
+        <PackageReference Include="protobuf-net.Core" />
+        <PackageReference Include="System.ServiceModel.Primitives" />
     </ItemGroup>
 
     <ItemGroup>

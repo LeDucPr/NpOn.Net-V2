@@ -23,7 +23,7 @@ namespace NpOn.Core.Tests;
 
 #region Test Models
 
-public class CassandraAllTypesRModel : NpOnBaseGrpcObject
+public sealed record CassandraAllTypesRModel : NpOnBaseGrpcObject
 {
     public Guid ColUuid { get; set; }
     public string? ColAscii { get; set; }
@@ -83,7 +83,7 @@ public class CassandraAllTypesRModel : NpOnBaseGrpcObject
     }
 }
 
-public class CassandraAllTypesNullableRModel : NpOnBaseGrpcObject
+public sealed record CassandraAllTypesNullableRModel : NpOnBaseGrpcObject
 {
     public override Dictionary<string, string>? FieldMap { get; protected set; }
 

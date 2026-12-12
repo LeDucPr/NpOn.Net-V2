@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Observability.Tracker</PackageId>
+        <AssemblyName>NpOn.Observability.Tracker</AssemblyName>
+        <RootNamespace>Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Grpc.AspNetCore" />
+        <PackageReference Include="Grpc.Core.Api" />
+        <PackageReference Include="Grpc.Net.ClientFactory" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Saga\NpOn.Saga\NpOn.Saga.csproj" />
+        <ProjectReference Include="..\NpOn.Grpc\NpOn.Grpc.csproj" />
+    </ItemGroup>
+
+</Project>

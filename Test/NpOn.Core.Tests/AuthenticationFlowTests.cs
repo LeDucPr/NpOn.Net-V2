@@ -345,7 +345,7 @@ public class AuthenticationFlowTests
         }
     }
 
-    private sealed class StubPermissionService : IAccountPermissionService
+    private sealed class StubPermissionService : IAccountPermissionInternalService
     {
         public Task<CommonResponse<AccountPermissionExceptionRModel[]?>> AccountPermissionExceptionQuickGetByAccountId(
             AccountPermissionExceptionGetByAccountIdQuery exceptionGetByAccountIdQuery) => throw new NotImplementedException();

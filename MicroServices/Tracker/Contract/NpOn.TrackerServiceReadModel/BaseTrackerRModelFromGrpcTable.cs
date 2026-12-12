@@ -4,10 +4,13 @@ using ProtoBuf;
 
 namespace MicroServices.Tracker.Contract.NpOn.TrackerServiceReadModel;
 
+/// <summary>
+/// Abstract base record for TrackerService ReadModels mapped from gRPC tabular results.
+/// </summary>
 [ProtoContract]
 [ProtoInclude(100, typeof(SystemLogRModel))]
 [ProtoInclude(101, typeof(SystemLogMinuteStatsRModel))]
-public abstract class BaseTrackerRModelFromGrpcTable : NpOnBaseGrpcObject
+public abstract record BaseTrackerRModelFromGrpcTable : NpOnBaseGrpcObject
 {
     [ProtoMember(1)] public DateTime? CreatedAt { get; set; }
     [ProtoMember(2)] public DateTime? UpdatedAt { get; set; }

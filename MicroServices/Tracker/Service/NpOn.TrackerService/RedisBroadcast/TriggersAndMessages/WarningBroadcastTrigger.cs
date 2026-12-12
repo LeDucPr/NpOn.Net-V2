@@ -9,7 +9,10 @@ public class WarningBroadcastTrigger : BaseRedisBaseBroadcastTrigger<WarningRedi
     public override string Channel => WarningRedisBroadcastConstant.WarningRedisBroadcastChannel;
 }
 
-public sealed class WarningRedisBroadCastMessage
+/// <summary>
+/// Redis Pub/Sub broadcast payload for warning telemetry notifications.
+/// </summary>
+public sealed record WarningRedisBroadCastMessage
 {
     public string? MessageLog { get; set; }
     public string? ServiceName { get; set; }

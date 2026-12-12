@@ -34,4 +34,4 @@ resources:
   - 05-microservices/envoy-3b-configmap.yaml
   - 05-microservices/sso-controller.yaml
   - 05-microservices/account-service.yaml
-  - 05-microservices/general-service.yaml
+  - 05-microservices/query-service.yaml

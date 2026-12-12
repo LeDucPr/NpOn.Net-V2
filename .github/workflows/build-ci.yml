@@ -102,15 +102,15 @@ jobs:
             -p:ContainerImageTags="latest;sha-${{ github.sha }}"
 
       # ------------------------------------------------------------------------
-      # 2. Build & Push GeneralService
+      # 2. Build & Push QueryService
       # ------------------------------------------------------------------------
-      - name: Build & Publish Container - GeneralService
+      - name: Build & Publish Container - QueryService
         run: |
-          dotnet publish MicroServices/General/Service/NpOn.GeneralService/NpOn.GeneralService.csproj \
+          dotnet publish MicroServices/Query/Service/NpOn.QueryService/NpOn.QueryService.csproj \
             -t:PublishContainer -c Release \
             --no-restore \
             -p:ContainerRegistry=ghcr.io \
-            -p:ContainerRepository=${{ steps.repo_owner.outputs.lowercase }}/general-service \
+            -p:ContainerRepository=${{ steps.repo_owner.outputs.lowercase }}/query-service \
             -p:ContainerImageTag="" \
             -p:ContainerImageTags="latest;sha-${{ github.sha }}"
 
@@ -138,11 +138,11 @@ jobs:
           package-type: 'container'
           min-versions-to-keep: 2
 
-      - name: Prune Old Images - general-service (Keep only 2 versions)
+      - name: Prune Old Images - query-service (Keep only 2 versions)
         uses: actions/delete-package-versions@v5
         continue-on-error: true
         with:
-          package-name: 'general-service'
+          package-name: 'query-service'
           package-type: 'container'
           min-versions-to-keep: 2
 

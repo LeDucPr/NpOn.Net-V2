@@ -5,7 +5,7 @@ services:
       - InterServiceUseMTLS=false
       - InterServiceServiceMeshTrustDomain=cluster.local
       - InterServiceTrustedProxyIps=127.0.0.1,::1
-      - InterServiceAllowedIdentities=AccountService,GeneralService
+      - InterServiceAllowedIdentities=AccountService,QueryService
       - GrpcMaxMessageSizeBytes=31457280
       - GrpcTimeoutSeconds=60
       - AccountServiceUrl=http://127.0.0.1:15004
@@ -18,12 +18,12 @@ services:
       - InterServiceUseMTLS=false
       - InterServiceServiceMeshTrustDomain=cluster.local
       - InterServiceTrustedProxyIps=127.0.0.1,::1
-      - InterServiceAllowedIdentities=SSO,AccountService,GeneralService,TrackerService
+      - InterServiceAllowedIdentities=SSO,AccountService,QueryService,TrackerService
       - GrpcMaxMessageSizeBytes=31457280
       - GrpcTimeoutSeconds=60
-      - GeneralServiceUrl=http://127.0.0.1:15000
+      - QueryServiceUrl=http://127.0.0.1:15000
 
-  generalservice:
+  queryservice:
     environment:
       - ASPNETCORE_URLS=http://127.0.0.1:40000
       - HostDomain=http://127.0.0.1
@@ -31,7 +31,7 @@ services:
       - InterServiceUseMTLS=false
       - InterServiceServiceMeshTrustDomain=cluster.local
       - InterServiceTrustedProxyIps=127.0.0.1,::1
-      - InterServiceAllowedIdentities=SSO,AccountService,GeneralService,TrackerService
+      - InterServiceAllowedIdentities=SSO,AccountService,QueryService,TrackerService,QueryDeployCli
       - GrpcMaxMessageSizeBytes=31457280
       - GrpcTimeoutSeconds=60
       - AccountServiceUrl=http://127.0.0.1:15004
@@ -56,12 +56,12 @@ services:
       - ./Docker/Envoy/certs:/certs:ro
     restart: unless-stopped
 
-  envoy-general:
+  envoy-query:
     image: envoyproxy/envoy:v1.31-latest
-    container_name: envoy-general
-    network_mode: "service:generalservice"
+    container_name: envoy-query
+    network_mode: "service:queryservice"
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     volumes:
-      - ./Docker/Envoy/envoy.general.yaml:/etc/envoy/envoy.yaml:ro
+      - ./Docker/Envoy/envoy.query.yaml:/etc/envoy/envoy.yaml:ro
       - ./Docker/Envoy/certs:/certs:ro
     restart: unless-stopped

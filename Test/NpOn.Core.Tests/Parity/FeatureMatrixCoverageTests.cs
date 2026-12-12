@@ -127,7 +127,7 @@ public sealed class FeatureMatrixCoverageTests
     }
 
     [ProtoContract]
-    private sealed class SampleProducerPayload : CommonMessageContent
+    private sealed record SampleProducerPayload : CommonMessageContent
     {
         [ProtoMember(1)] public string Tag { get; set; } = string.Empty;
     }
@@ -252,7 +252,7 @@ public sealed class FeatureMatrixCoverageTests
     public void F5_V001SagaCoreSql_MustContainCanonicalSchemaContracts(string requiredSqlFragment)
     {
         string repoRoot = LiveTestEndpoints.FindRepoRoot();
-        string path = Path.Combine(repoRoot, "Common", "Extensions", "NpOn.Saga", "Migrations", "V001__saga_core.sql");
+        string path = Path.Combine(repoRoot, "Common", "Saga", "NpOn.Saga", "Migrations", "V001__saga_core.sql");
         Assert.True(File.Exists(path), $"Missing canonical migration {path}");
         string sql = File.ReadAllText(path);
         Assert.Contains(requiredSqlFragment, sql, StringComparison.Ordinal);

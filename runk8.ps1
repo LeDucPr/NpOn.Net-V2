@@ -1,4 +1,4 @@
-#pre setup (mở PowerShell gốc set)
+﻿#pre setup (mở PowerShell gốc set)
 # nerdctl -n k8s.io images
 # Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser 
 # hoặc không cần set để chạy lệnh .\runk8.ps1 build up
@@ -16,7 +16,7 @@
 
 $projects = @(
     "MicroServices/Account/Service/NpOn.AccountService",
-    "MicroServices/General/Service/NpOn.GeneralService",
+    "MicroServices/Query/Service/NpOn.QueryService",
     "Controllers/NpOn.SSO"
 )
 

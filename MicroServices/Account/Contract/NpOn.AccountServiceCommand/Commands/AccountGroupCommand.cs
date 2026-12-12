@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 
+/// <summary>
+/// Command to create or modify an account group and its members.
+/// </summary>
 [ProtoContract]
-public class AccountGroupAddOrChangeCommand : BaseAccountCommand
+public sealed record AccountGroupAddOrChangeCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public Guid? GroupId { get; set; }
     [ProtoMember(2)] public Guid Leader { get; set; }
@@ -13,8 +16,11 @@ public class AccountGroupAddOrChangeCommand : BaseAccountCommand
     [ProtoMember(5)] public required EAccountGroupType[]? GroupTypes { get; set; }
 }
 
+/// <summary>
+/// Command to clone an existing account group into one or more target group configurations.
+/// </summary>
 [ProtoContract]
-public class AccountGroupCopyCommand : BaseAccountCommand
+public sealed record AccountGroupCopyCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public Guid GroupIdNeedCopy { get; set; }
     [ProtoMember(2)] public required AccountGroupCopyComponentCommand[] Components { get; set; }
@@ -22,8 +28,11 @@ public class AccountGroupCopyCommand : BaseAccountCommand
     [ProtoMember(4)] public bool IsAdmin { get; set; }
 }
 
+/// <summary>
+/// Target group specification used within <see cref="AccountGroupCopyCommand"/>.
+/// </summary>
 [ProtoContract]
-public class AccountGroupCopyComponentCommand 
+public sealed record AccountGroupCopyComponentCommand
 {
     [ProtoMember(1)] public Guid Leader { get; set; }
     [ProtoMember(2)] public string? GroupName { get; set; }
@@ -32,8 +41,11 @@ public class AccountGroupCopyComponentCommand
     [ProtoMember(5)] public required EAccountGroupType[] GroupTypes { get; set; }
 }
 
+/// <summary>
+/// Command to delete an account group or specific members from a group.
+/// </summary>
 [ProtoContract]
-public class AccountGroupDeleteCommand : BaseAccountCommand
+public sealed record AccountGroupDeleteCommand : BaseAccountCommand
 {
     [ProtoMember(1)] public required Guid GroupId { get; set; }
     [ProtoMember(2)] public Guid Leader { get; set; }

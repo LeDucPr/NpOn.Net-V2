@@ -1,7 +1,9 @@
 # ==============================================================================
-# SCYLLADB — Namespace: npon-data (Single-Node Dev Profile)
+# SCYLLADB — Namespace: npon-data (3-Node Multi-Rack HA Cluster, RF=3)
 # Service DNS: scylla.npon-data.svc.cluster.local:9042 (CQL) / :9180 (Prometheus)
-# Requires WSL2/Linux host fs.aio-max-nr >= 1048576 for smooth AIO scheduling.
+# Headless DNS: scylla-{0,1,2}.scylla-headless.npon-data.svc.cluster.local
+# Auto-tunes host/WSL2 fs.aio-max-nr=1048576 via privileged initContainer so
+# 3-node AIO scheduling survives Windows / Rancher Desktop reboots cleanly.
 # ==============================================================================
 apiVersion: v1
 kind: ConfigMap
@@ -13,9 +15,6 @@ metadata:
     app.kubernetes.io/part-of: npon-v2
     npon.tier: data
 data:
-  cassandra-rackdc.properties: |
-    dc=DataCenter1
-    rack=Rack1
   scylla.yaml: |
     cluster_name: 'NpOn Scylla Cluster'
     num_tokens: 256
@@ -26,7 +25,7 @@ data:
     seed_provider:
       - class_name: org.apache.cassandra.locator.SimpleSeedProvider
         parameters:
-          - seeds: "scylla-0.scylla-headless.npon-data.svc.cluster.local"
+          - seeds: "scylla-0.scylla-headless.npon-data.svc.cluster.local,scylla-1.scylla-headless.npon-data.svc.cluster.local,scylla-2.scylla-headless.npon-data.svc.cluster.local"
     native_transport_port: 9042
     native_shard_aware_transport_port: 19042
     read_request_timeout_in_ms: 5000
@@ -133,7 +132,7 @@ metadata:
 spec:
   serviceName: scylla-headless
   podManagementPolicy: OrderedReady
-  replicas: 1
+  replicas: 3
   selector:
     matchLabels:
       app: scylla
@@ -144,11 +143,43 @@ spec:
         app.kubernetes.io/part-of: npon-v2
         npon.tier: data
     spec:
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: init-scylla
+          image: busybox:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              sysctl -w fs.aio-max-nr=1048576 || true
+              sysctl -w vm.max_map_count=1048576 || true
+              ORDINAL="${POD_NAME##*-}"
+              RACK_NUM=$((ORDINAL + 1))
+              cat <<EOF > /scylla-rackdc/cassandra-rackdc.properties
+              dc=DataCenter1
+              rack=Rack${RACK_NUM}
+              EOF
+              echo "[init-scylla] ${POD_NAME} -> dc=DataCenter1 rack=Rack${RACK_NUM} aio=$(cat /proc/sys/fs/aio-max-nr) mmap=$(cat /proc/sys/vm/max_map_count)"
+          volumeMounts:
+            - name: scylla-rackdc
+              mountPath: /scylla-rackdc
       containers:
         - name: scylla
           image: scylladb/scylla:latest
           imagePullPolicy: IfNotPresent
           env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: POD_IP
               valueFrom:
                 fieldRef:
@@ -156,17 +187,53 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - |
+              set -e
+              HEADLESS="scylla-headless.npon-data.svc.cluster.local"
+              SELF_FQDN="${POD_NAME}.${HEADLESS}"
+              for i in $(seq 1 30); do
+                if getent hosts "${SELF_FQDN}" >/dev/null 2>&1; then break; fi
+                echo "[scylla-boot] waiting for CoreDNS ${SELF_FQDN} (${i}/30)..."
+                sleep 1
+              done
+              IS_EXISTING=0
+              if [ -d /var/lib/scylla/data/system ] && [ -n "$(ls -A /var/lib/scylla/data/system 2>/dev/null)" ]; then
+                IS_EXISTING=1
+                for i in $(seq 1 20); do
+                  FOUND=0
+                  for p in scylla-0 scylla-1 scylla-2; do
+                    if getent hosts "${p}.${HEADLESS}" >/dev/null 2>&1; then FOUND=$((FOUND+1)); fi
+                  done
+                  if [ "${FOUND}" -ge 2 ]; then break; fi
+                  echo "[scylla-boot] existing cluster restart: waiting for >=2 peers in CoreDNS (${FOUND}/3, attempt ${i}/20)..."
+                  sleep 1
+                done
+              fi
+              SEEDS=""
+              for p in scylla-0 scylla-1 scylla-2; do
+                FQDN="${p}.${HEADLESS}"
+                if getent hosts "${FQDN}" >/dev/null 2>&1; then
+                  SEEDS="${SEEDS:+${SEEDS},}${FQDN}"
+                fi
+              done
+              if [ -z "${SEEDS}" ]; then
+                SEEDS="${POD_IP}"
+              fi
+              echo "[scylla-boot] ${POD_NAME} (existing=${IS_EXISTING}) IP=${POD_IP} SEEDS=${SEEDS}"
               exec /docker-entrypoint.py \
-                --smp 1 \
-                --memory 750M \
+                --smp 2 \
+                --memory 2G \
                 --overprovisioned 1 \
                 --developer-mode 1 \
-                --seeds=scylla-0.scylla-headless.npon-data.svc.cluster.local \
-                --listen-address=${POD_IP} \
-                --broadcast-address=${POD_IP} \
-                --broadcast-rpc-address=${POD_IP} \
+                --seeds="${SEEDS}" \
+                --listen-address="${POD_IP}" \
+                --broadcast-address="${POD_IP}" \
+                --broadcast-rpc-address="${POD_IP}" \
                 --rpc-address=0.0.0.0 \
                 --api-address=0.0.0.0
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "nodetool drain || true"]
           ports:
             - containerPort: 7000
               name: gossip
@@ -186,20 +253,31 @@ spec:
             - name: scylla-config
               mountPath: /etc/scylla/scylla.yaml
               subPath: scylla.yaml
-            - name: scylla-config
+            - name: scylla-rackdc
               mountPath: /etc/scylla/cassandra-rackdc.properties
               subPath: cassandra-rackdc.properties
-          readinessProbe:
+          startupProbe:
             tcpSocket:
-              port: 9042
-            initialDelaySeconds: 30
+              port: 10000
+            initialDelaySeconds: 15
             periodSeconds: 10
-            failureThreshold: 12
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "curl -sf http://127.0.0.1:10000/storage_service/native_transport | grep -q true && curl -sf http://127.0.0.1:10000/storage_service/operation_mode | grep -q NORMAL"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           livenessProbe:
             tcpSocket:
-              port: 9042
-            initialDelaySeconds: 90
+              port: 10000
+            initialDelaySeconds: 30
             periodSeconds: 20
+            timeoutSeconds: 5
             failureThreshold: 6
           resources:
             requests:
@@ -207,11 +285,13 @@ spec:
               memory: "1Gi"
             limits:
               cpu: "2000m"
-              memory: "3Gi"
+              memory: "4Gi"
       volumes:
         - name: scylla-config
           configMap:
             name: scylla-config
+        - name: scylla-rackdc
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: scylla-data
@@ -220,3 +300,18 @@ spec:
         resources:
           requests:
             storage: 20Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: scylla-pdb
+  namespace: npon-data
+  labels:
+    app: scylla
+    app.kubernetes.io/part-of: npon-v2
+    npon.tier: data
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: scylla

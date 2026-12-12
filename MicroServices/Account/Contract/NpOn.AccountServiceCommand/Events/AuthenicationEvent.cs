@@ -3,9 +3,12 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Events;
 
+/// <summary>
+/// Asynchronous event emitted when an account session is created.
+/// </summary>
 [ProtoContract]
 [ProtoInclude(100, typeof(AccountSaveLogoutEvent))]
-public class AccountSaveLoginEvent : BaseAccountCommonEvent
+public record AccountSaveLoginEvent : BaseAccountCommonEvent
 {
     [ProtoMember(1)] public Guid? Id { get; set; }
     [ProtoMember(2)] public required Guid AccountId { get; set; }
@@ -28,7 +31,10 @@ public class AccountSaveLoginEvent : BaseAccountCommonEvent
     [ProtoMember(19)] public string? AvatarUrl { get; set; }
 }
 
+/// <summary>
+/// Asynchronous event emitted when an account session is revoked on logout or token rotation.
+/// </summary>
 [ProtoContract]
-public class AccountSaveLogoutEvent : AccountSaveLoginEvent
+public sealed record AccountSaveLogoutEvent : AccountSaveLoginEvent
 {
 }

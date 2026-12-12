@@ -114,7 +114,7 @@ public static class LiveTestEndpoints
         }
 
         string repoRoot = FindRepoRoot();
-        string migrationPath = Path.Combine(repoRoot, "Common", "Extensions", "NpOn.Saga", "Migrations", "V001__saga_core.sql");
+        string migrationPath = Path.Combine(repoRoot, "Common", "Saga", "NpOn.Saga", "Migrations", "V001__saga_core.sql");
         string ddl = await File.ReadAllTextAsync(migrationPath);
 
         await using var conn = new NpgsqlConnection(connStr);

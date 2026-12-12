@@ -178,6 +178,7 @@ Mọi AI Bot khi truy cập hệ thống cần tham chiếu các tài liệu và
 - **Kỹ năng Chẩn đoán sự cố**: [.agents/skills/troubleshooting-diagnostics/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/troubleshooting-diagnostics/SKILL.md)
 - **Kỹ năng Review Code Đỉnh Cao (Google/Microsoft)**: [.agents/skills/code-review-excellence/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/code-review-excellence/SKILL.md)
 - **Kỹ năng Rà Soát Bảo Mật (OWASP API Top 10/CWE)**: [.agents/skills/security-audit-hardening/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/security-audit-hardening/SKILL.md)
+- **Kỹ năng Chuyên Gia Phân Tích Vấn Đề (`problem-analysis`)**: [.agents/skills/problem-analysis/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/problem-analysis/SKILL.md)
 - **Từ điển Thuật ngữ Song ngữ**: [GLOSSARY.md](file:///d:/LeDucPr/NpOn.Net-V2/GLOSSARY.md)
 - **Kỹ năng Chuẩn hóa & Dịch thuật ngữ Song ngữ**: [.agents/skills/bilingual-glossary-documentation/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/bilingual-glossary-documentation/SKILL.md)
 - **Kỹ năng Cổng vào SSO & BFF (`Controllers/NpOn.SSO`)**: [.agents/skills/service-sso-gateway/SKILL.md](file:///d:/LeDucPr/NpOn.Net-V2/.agents/skills/service-sso-gateway/SKILL.md)

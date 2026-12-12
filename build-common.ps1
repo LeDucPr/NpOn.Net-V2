@@ -17,7 +17,6 @@ $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
 
 $rootDir = $PSScriptRoot
 $commonDir = Join-Path $rootDir "Common"
-$protoDir = Join-Path $rootDir "Protos"
 $artifactsDir = Join-Path $rootDir "artifacts"
 $packagesDir = Join-Path $artifactsDir "packages"
 $hashFile = Join-Path $artifactsDir ".package_hashes.json"
@@ -54,25 +53,13 @@ if (-not $globalPackagesDir) {
     }
 }
 
-# Organize packable projects into 3 DAG phases:
-#   Phase 1: Base Common libraries (no dependency on MicroServices)
-#   Phase 2: Cross-service shared Contracts, Definitions, and Service Interfaces
-#   Phase 3: Common TokenValidatorExtUse (depends on Phase 2 Account contracts via NuGet)
-$tokenValidatorProj = [System.IO.Path]::GetFullPath((Join-Path $commonDir "Applications\ApplicationExtensions\NpOn.TokenValidatorExtUse\NpOn.TokenValidatorExtUse.csproj"))
-
-$protoProjects = if (Test-Path $protoDir) {
-    Get-ChildItem -Path $protoDir -Recurse -Filter "*.csproj" |
+# Organize packable projects into a clean 2-phase single-direction DAG (zero reverse deps):
+#   Phase 1/2: All 30 consolidated Base Common packages (zero MicroServices references)
+#   Phase 2/2: Cross-service shared Code-First Contracts, Definitions, and Service Interfaces
+$phase1Projects = @(
+    Get-ChildItem -Path $commonDir -Recurse -Filter "*.csproj" |
     ForEach-Object { [System.IO.Path]::GetFullPath($_.FullName) } |
     Sort-Object
-} else { @() }
-
-$phase1Projects = @(
-    $protoProjects + @(
-        Get-ChildItem -Path $commonDir -Recurse -Filter "*.csproj" |
-        ForEach-Object { [System.IO.Path]::GetFullPath($_.FullName) } |
-        Where-Object { $_ -ne $tokenValidatorProj } |
-        Sort-Object
-    )
 )
 
 $phase2RelPaths = @(
@@ -81,10 +68,9 @@ $phase2RelPaths = @(
     "MicroServices/Account/Contract/NpOn.AccountServiceCommand/NpOn.AccountServiceCommand.csproj",
     "MicroServices/Account/Contract/NpOn.AccountServiceReadModel/NpOn.AccountServiceReadModel.csproj",
     "MicroServices/Account/Service/NpOn.IAccountService/NpOn.IAccountService.csproj",
-    "MicroServices/General/Contract/NpOn.GeneralServiceCommand/NpOn.GeneralServiceCommand.csproj",
-    "MicroServices/General/Contract/NpOn.GeneralServiceReadModel/NpOn.GeneralServiceReadModel.csproj",
-    "MicroServices/General/Service/NpOn.IGeneralService/NpOn.IGeneralService.csproj",
-    "MicroServices/Migration/NpOn.IMigrationService/NpOn.IMigrationService.csproj",
+    "MicroServices/Query/Contract/NpOn.QueryServiceCommand/NpOn.QueryServiceCommand.csproj",
+    "MicroServices/Query/Contract/NpOn.QueryServiceReadModel/NpOn.QueryServiceReadModel.csproj",
+    "MicroServices/Query/Service/NpOn.IQueryService/NpOn.IQueryService.csproj",
     "MicroServices/Tracker/Definitions/NpOn.TrackerEnum/NpOn.TrackerEnum.csproj",
     "MicroServices/Tracker/Definitions/NpOn.TrackerConstant/NpOn.TrackerConstant.csproj",
     "MicroServices/Tracker/Contract/NpOn.TrackerServiceCommand/NpOn.TrackerServiceCommand.csproj",
@@ -98,12 +84,31 @@ $phase2Projects = @(
     Where-Object { Test-Path $_ }
 )
 
-$phase3Projects = @()
-if (Test-Path $tokenValidatorProj) {
-    $phase3Projects = @($tokenValidatorProj)
-}
+$allProjects = @($phase1Projects + $phase2Projects)
 
-$allProjects = @($phase1Projects + $phase2Projects + $phase3Projects)
+# Prune stale/deleted legacy .nupkg files from artifacts/packages so consumers never resolve evicted packages
+$activeNupkgNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($projPath in $allProjects) {
+    $pName = [System.IO.Path]::GetFileNameWithoutExtension($projPath)
+    [void]$activeNupkgNames.Add("$pName.$pkgVersion.nupkg")
+}
+$prunedCount = 0
+foreach ($existingNupkg in (Get-ChildItem -Path $packagesDir -Filter "*.nupkg" -File)) {
+    if (-not $activeNupkgNames.Contains($existingNupkg.Name)) {
+        Remove-Item -Path $existingNupkg.FullName -Force -ErrorAction SilentlyContinue
+        if ($globalPackagesDir -and $existingNupkg.Name -match "^(.+?)\.$([regex]::Escape($pkgVersion))\.nupkg$") {
+            $stalePkgId = $matches[1].ToLowerInvariant()
+            $staleCacheDir = Join-Path $globalPackagesDir (Join-Path $stalePkgId $pkgVersion)
+            if (Test-Path $staleCacheDir) {
+                Remove-Item -Path $staleCacheDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $prunedCount++
+    }
+}
+if ($prunedCount -gt 0) {
+    Write-Host "[COMMON PRUNE] Evicted $prunedCount stale .nupkg file(s) from $packagesDir." -ForegroundColor DarkYellow
+}
 
 # Compute shared root config hash (Directory.Build.*, Directory.Packages.props, nuget.config)
 $md5 = [System.Security.Cryptography.MD5]::Create()
@@ -149,13 +154,9 @@ foreach ($projPath in $allProjects) {
     $projName = [System.IO.Path]::GetFileNameWithoutExtension($projPath)
     $targetNupkg = Join-Path $packagesDir "$projName.$pkgVersion.nupkg"
 
-    $files = @(Get-ChildItem -Path $projDir -Recurse -Include "*.cs", "*.csproj", "*.proto" |
+    $files = @(Get-ChildItem -Path $projDir -Recurse -Include "*.cs", "*.csproj" |
         Where-Object { $_.FullName -notmatch "[\\/](bin|obj)[\\/]" } |
         Sort-Object FullName)
-    if ((Test-Path $protoDir) -and $projPath.StartsWith($protoDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $sharedProtos = @(Get-ChildItem -Path $protoDir -Recurse -Filter "*.proto" | Sort-Object FullName)
-        $files = @(@($files) + @($sharedProtos) | Sort-Object FullName -Unique)
-    }
     $ms = [System.IO.MemoryStream]::new()
     $bw = [System.IO.BinaryWriter]::new($ms)
     foreach ($f in $files) {
@@ -255,9 +256,8 @@ function Invoke-PackPhase {
 }
 
 $packedCount = 0
-$packedCount += Invoke-PackPhase -PhaseName "Phase 1/3 Base Common" -Projects $phase1Projects
-$packedCount += Invoke-PackPhase -PhaseName "Phase 2/3 Shared Contracts" -Projects $phase2Projects
-$packedCount += Invoke-PackPhase -PhaseName "Phase 3/3 TokenValidator" -Projects $phase3Projects
+$packedCount += Invoke-PackPhase -PhaseName "Phase 1/2 Base Common" -Projects $phase1Projects
+$packedCount += Invoke-PackPhase -PhaseName "Phase 2/2 Shared Contracts" -Projects $phase2Projects
 
 $swPack.Stop()
 

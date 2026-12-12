@@ -37,42 +37,42 @@ spec:
             - containerPort: 40013
               name: metrics
           env:
-            - name: AppName
+            - name: App__Name
               value: "TrackerService"
-            - name: HostDomain
+            - name: Host__Domain
               value: "http://0.0.0.0"
-            - name: HostPort
+            - name: Host__Port
               value: "40003"
             - name: MetricsPort
               value: "40013"
-            - name: IsStartAsync
+            - name: App__IsStartAsync
               value: "true"
-            - name: GeneralServiceUrl
-              value: "http://general-service.npon-apps.svc.cluster.local:40000"
-            - name: AccountServiceUrl
+            - name: ServiceUrls__Query
+              value: "http://query-service.npon-apps.svc.cluster.local:40000"
+            - name: ServiceUrls__Account
               value: "http://account-service.npon-apps.svc.cluster.local:40004"
-            - name: TrackerServiceUrl
+            - name: ServiceUrls__Tracker
               value: "http://tracker-service.npon-apps.svc.cluster.local:40003"
-            - name: IsUseClickhouse
+            - name: Databases__ClickHouse__Enabled
               value: "true"
-            - name: ClickHouseConnectionString
+            - name: Databases__ClickHouse__ConnectionString
               value: "Host=clickhouse.npon-data.svc.cluster.local;Port=8123;User=default;Password=password;Database=np_on_db;"
-            - name: IsUseRedisCache
+            - name: Databases__Redis__Enabled
               value: "true"
-            - name: RedisConnectString
+            - name: Databases__Redis__ConnectionString
               value: "dragonfly.npon-messaging.svc.cluster.local:6379,user=default,password=NpOn.Net-V2_Dragonfly"
-            - name: IsUseKafka
+            - name: Messaging__Kafka__Enabled
               value: "true"
-            - name: KafkaConnection
+            - name: Messaging__Kafka__BootstrapServers
               value: "redpanda.npon-messaging.svc.cluster.local:9092"
-            - name: KafkaTopicName
+            - name: Messaging__Kafka__TopicName
               value: "npon.logs.normal"
-            - name: SaslUsername
+            - name: Messaging__Kafka__Sasl__Username
               value: "npon_admin"
-            - name: SaslPassword
+            - name: Messaging__Kafka__Sasl__Password
               value: "npon_admin_pass"
-            - name: InterServiceAllowedIdentities
-              value: "SSO,AccountService,GeneralService,TrackerService"
+            - name: InterService__AllowedIdentities
+              value: "SSO,AccountService,QueryService,TrackerService"
           envFrom:
             - configMapRef:
                 name: npon-common-config

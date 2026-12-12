@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>NpOn.Saga.Postgres</PackageId>
+        <AssemblyName>NpOn.Saga.Postgres</AssemblyName>
+        <RootNamespace>Common.Extensions.NpOn.Saga</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Core\NpOn.Core\NpOn.Core.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data.Abstractions\NpOn.Data.Abstractions.csproj" />
+        <ProjectReference Include="..\..\Data\NpOn.Data\NpOn.Data.csproj" />
+        <ProjectReference Include="..\..\DataProviders\NpOn.Data.Postgres\NpOn.Data.Postgres.csproj" />
+        <ProjectReference Include="..\NpOn.Saga\NpOn.Saga.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Npgsql" />
+    </ItemGroup>
+
+</Project>

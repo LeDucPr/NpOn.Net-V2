@@ -703,7 +703,7 @@ public class SagaPostgresStressTests(ITestOutputHelper output)
     }
 
     [ProtoContract]
-    private sealed class SagaOutboxDispatchMessage : CommonMessageContent
+    private sealed record SagaOutboxDispatchMessage : CommonMessageContent
     {
         [ProtoMember(1)] public string SagaId { get; set; } = string.Empty;
         [ProtoMember(2)] public string EntityKey { get; set; } = string.Empty;

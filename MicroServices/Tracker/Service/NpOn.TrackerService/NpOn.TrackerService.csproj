@@ -15,21 +15,21 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Grpc.AspNetCore"/>
-        <PackageReference Include="NpOn.AddGrpcAppExtUse" />
-        <PackageReference Include="NpOn.KafkaAppExtUse" />
-        <PackageReference Include="NpOn.KafkaExtCm" />
-        <PackageReference Include="NpOn.RedisAppExtUse" />
-        <PackageReference Include="NpOn.ZeroMqAppExtUse" />
-        <PackageReference Include="NpOn.CommonHttpApplication" />
-        <PackageReference Include="NpOn.CommonEnums" />
-        <PackageReference Include="NpOn.CommonGrpcCall" />
-        <PackageReference Include="NpOn.CommonHeaderConfig" />
-        <PackageReference Include="NpOn.CommonMode" />
-        <PackageReference Include="NpOn.ClickHouseAppExtUse" />
-        <PackageReference Include="NpOn.Account.Proto" />
-        <PackageReference Include="NpOn.General.Proto" />
-        <PackageReference Include="NpOn.Tracker.Proto" />
+        <PackageReference Include="Grpc.AspNetCore" />
+        <PackageReference Include="NpOn.IAccountService" />
+        <PackageReference Include="NpOn.IQueryService" />
+        <PackageReference Include="NpOn.QueryServiceCommand" />
+        <PackageReference Include="NpOn.QueryServiceReadModel" />
+        <PackageReference Include="NpOn.Core" />
+        <PackageReference Include="NpOn.Data.Abstractions" />
+        <PackageReference Include="NpOn.Data" />
+        <PackageReference Include="NpOn.Data.ClickHouse" />
+        <PackageReference Include="NpOn.Data.Redis" />
+        <PackageReference Include="NpOn.Messaging.Abstractions" />
+        <PackageReference Include="NpOn.Messaging.Kafka" />
+        <PackageReference Include="NpOn.Messaging.ZeroMq" />
+        <PackageReference Include="NpOn.Grpc" />
+        <PackageReference Include="NpOn.Hosting.AspNetCore" />
     </ItemGroup>
 
     <ItemGroup>

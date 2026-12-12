@@ -1,23 +1,25 @@
-﻿using Common.Extensions.NpOn.CommonMode;
+﻿using Common.Extensions.NpOn.CommonEnums.DatabaseEnums;
+using Common.Extensions.NpOn.CommonMode;
 using Common.Extensions.NpOn.ICommonDb.DbResults.Extensions;
 using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
 using MicroServices.Account.Contracts.NpOn.AccountServiceReadModel.ReadModels;
 using MicroServices.Account.Definitions.NpOn.AccountConstant;
-using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.GeneralProtoClient;
+using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.QueryProtoClient;
 using MicroServices.Account.StorageAdapter.NpOn.IAccountStorageAdapter;
 
 namespace MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter;
 
 public class AccountInfoStorageAdapter(
     IPostgresFactoryWrapper postgresFactoryWrapper,
-    IGeneralCommandClient generalCommandClient
+    IQueryCommandClient queryCommandClient
 ) : IAccountInfoStorageAdapter
 {
     // info
     public async Task<AccountInfoRModel?> AccountInfoActiveGetByAccountId(string accountId)
     {
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountServiceQueryCode.AccountInfoActiveGetByAccountId);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountServiceQueryCode.AccountInfoActiveGetByAccountId,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command
@@ -27,8 +29,9 @@ public class AccountInfoStorageAdapter(
 
     public async Task<List<AccountInfoRModel>?> AccountInfoActiveGetByAccountIds(string[] accountIds)
     {
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountServiceQueryCode.AccountInfoActiveGetByAccountIds);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountServiceQueryCode.AccountInfoActiveGetByAccountIds,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command
@@ -40,8 +43,9 @@ public class AccountInfoStorageAdapter(
     // address
     public async Task<List<AccountAddressRModel>?> AccountAddressesGetByIds(string[] accountIds)
     {
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountServiceQueryCode.AccountAddressesGetByIds);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountServiceQueryCode.AccountAddressesGetByIds,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command
@@ -51,8 +55,9 @@ public class AccountInfoStorageAdapter(
 
     public async Task<List<AccountAddressRModel>?> AccountAddressesDefaultGetByAccountIds(string[] accountIds)
     {
-        var command = await generalCommandClient.GetExecCommandAsync(
-            AccountServiceQueryCode.AccountAddressesDefaultGetByAccountIds);
+        var command = await queryCommandClient.GetExecCommandAsync(
+            AccountServiceQueryCode.AccountAddressesDefaultGetByAccountIds,
+            EDb.Postgres);
         if (command == null)
             return null;
         var result = await postgresFactoryWrapper.Execute(command

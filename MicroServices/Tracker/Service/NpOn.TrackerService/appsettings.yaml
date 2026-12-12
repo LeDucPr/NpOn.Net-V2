@@ -7,71 +7,92 @@ Kestrel:
   EndpointDefaults:
     Protocols: Http2
 
-AppName: TrackerService
+App:
+  Name: TrackerService
+  IsDevEnvironment: true
+  IsStartAsync: true
+  WorkerThreadMin: 2500
+  IsUseCachingExecutionQueryService: true
 
-# Inter-service authentication
-InterServiceAuthMode: "Jwt" # "Jwt" | "Mtls" | "ServiceMesh"
-InterServiceAllowedIdentities: "SSO,AccountService,GeneralService,TrackerService" # Explicit enum/SPIFFE whitelist
-GrpcMaxMessageSizeBytes: 31457280
-GrpcTimeoutSeconds: 60
-InterServiceServiceMeshTrustDomain: "cluster.local"
-InterServiceTrustedProxyIps: "127.0.0.1,::1"
-InterServiceServerSanHosts: "trackerservice,localhost,127.0.0.1"
-InterServiceUseMTLS: false
-InterServiceAutoGenerateCertificates: true
-InterServiceClientCertPath: "/certs/tracker-client.pfx"
-InterServiceClientCertPassword: "NpOn_V2_Cert_Password"
-InterServiceServerCertPath: "/certs/tracker-server.pfx"
-InterServiceServerCertPassword: "NpOn_V2_Cert_Password"
-InterServiceCACertPath: "/certs/ca.crt"
+Host:
+  Domain: "http://0.0.0.0"
+  Port: 40003
 
-# Fallback JWT (for gradual migration)
-InterServiceSecretKey: "NpOn-InterService-Secret-Key-2024-Change-In-Production"
-InterServiceTokenLifetimeMinutes: 60
-InterServiceKeyRotationMinutes: 360
+Cors:
+  # Policy: NpOnCorsPolicy
+  # Origins: "*"
+  AutoAddCredential: http
 
+Grpc:
+  StandardMode: true
+  EnableUnencrypted: true
+  MaxMessageSizeBytes: 31457280
+  TimeoutSeconds: 60
+  DnsRefreshIntervalSeconds: 60
+  KeepAlive:
+    PingDelaySeconds: 60
+    PingTimeoutSeconds: 30
 
-CookieDomain: ".npon_v2"
-CookieAuthenName: NpOn
-JwtTokensKey: "h987HG&H&G$T*h*8Yo8Y!&iy8ttg*I$%U_YhKJ$#uG8Q7T_G^87!G@H9QN87*tyh&H$uM!iy$G7_68Rf&$*hY97^8Hu_iYG8!67GFtfG87TG*&^tKioGTK"
+InterService:
+  AuthMode: "Jwt" # "Jwt" | "Mtls" | "ServiceMesh"
+  UseMtls: false
+  AllowedIdentities: "SSO,AccountService,QueryService,TrackerService" # Explicit enum/SPIFFE whitelist
+  ServiceMesh:
+    TrustDomain: "cluster.local"
+    TrustedProxyIps: "127.0.0.1,::1"
+  Certificate:
+    AutoGenerate: true
+    ValidityDays: 90
+    StoragePath: "/certs"
+    ServerSanHosts: "trackerservice,localhost,127.0.0.1"
+    CaPath: "/certs/ca.crt"
+    Client:
+      Path: "/certs/tracker-client.pfx"
+      Password: "NpOn_V2_Cert_Password"
+    Server:
+      Path: "/certs/tracker-server.pfx"
+      Password: "NpOn_V2_Cert_Password"
+  Jwt:
+    SecretKey: "NpOn-InterService-Secret-Key-2024-Change-In-Production"
+    TokenLifetimeMinutes: 60
+    KeyRotationMinutes: 360
 
+Auth:
+  AutomaticKeyGeneration: true
+  Cookie:
+    Name: NpOn
+    Domain: ".npon_v2"
+  Jwt:
+    SigningKey: "h987HG&H&G$T*h*8Yo8Y!&iy8ttg*I$%U_YhKJ$#uG8Q7T_G^87!G@H9QN87*tyh&H$uM!iy$G7_68Rf&$*hY97^8Hu_iYG8!67GFtfG87TG*&^tKioGTK"
 
-IsStartAsync: true
-IsUseGrpcStandardMode: true
-IsUseEnableUnencryptedMode: true
-HostPort: 40003
-HostDomain: "http://0.0.0.0"
-WorkerThreadMin: 2500
-  
-IsUseClickhouse: true
-ClickHouseConnectionString: "Host=192.168.1.11;Port=8123;User=default;Password=password;Database=np_on_db;"
-ClickhouseConnectionNumber: 100 #00
+Databases:
+  ClickHouse:
+    Enabled: true
+    ConnectionString: "Host=192.168.1.11;Port=8123;User=default;Password=password;Database=np_on_db;"
+    ConnectionNumber: 100
+  Redis:
+    Enabled: true
+    ConnectionString: "192.168.1.11:6379,user=default,password=NpOn.Net-V2_Dragonfly"
+    ConnectionNumber: 200
 
-IsUseRedisCache: true
-RedisConnectString: "192.168.1.11:6379,user=default,password=NpOn.Net-V2_Dragonfly"
-RedisConnectionNumber: 200 #00
+Messaging:
+  Kafka:
+    Enabled: false
+    BootstrapServers: "192.168.1.11:19092"
+    TopicName: NpOn_V2.AccountService
+    Sasl:
+      Username: npon_admin
+      Password: npon_admin_pass
+  RabbitMq:
+    Enabled: false
+    ConnectionString: "amqp://rabbitmq:password@192.168.1.11:5672/"
+    ExchangeName: NpOn_V2.AccountService
 
-#CORS: "*"
-#CorsPolicy: NpOnCorsPolicy
+Observability:
+  MiddlewareLogger:
+    Enabled: true
 
-AutoAddCredential: http
-DnsResolverFactory: 60
-KeepAlivePingDelaySeconds: 60
-KeepAlivePingTimeoutSeconds: 30
-IsAutomaticKeyGeneration: true
-IsDevEnvironment: true
-
-IsUseKafka: false
-KafkaConnection: "192.168.1.11:19092"
-KafkaTopicName: NpOn_V2.AccountService
-SaslUsername: npon_admin
-SaslPassword: npon_admin_pass
-
-IsUseRabbitMq: false
-RabbitMqConnection: "amqp://rabbitmq:password@192.168.1.11:5672/"
-RabbitMqExchangeName: NpOn_V2.AccountService
-
-IsUseMiddlewareLogger: true
-GeneralServiceUrl: "http://localhost:40000"
-AccountServiceUrl: "http://localhost:40004"
-TrackerServiceUrl: "http://localhost:40003"
+ServiceUrls:
+  Query: "http://localhost:40000"
+  Account: "http://localhost:40004"
+  Tracker: "http://localhost:40003"

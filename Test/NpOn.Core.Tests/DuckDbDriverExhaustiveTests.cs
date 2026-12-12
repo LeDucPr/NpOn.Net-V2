@@ -30,7 +30,7 @@ public class DuckDbOlapPayloadDto
     public int SliceCount { get; set; }
 }
 
-public class DuckDbAllTypesRModel : NpOnBaseGrpcObject
+public sealed record DuckDbAllTypesRModel : NpOnBaseGrpcObject
 {
     public sbyte ColInt8 { get; set; }
     public short ColInt16 { get; set; }
@@ -88,7 +88,7 @@ public class DuckDbAllTypesRModel : NpOnBaseGrpcObject
     }
 }
 
-public class DuckDbParquetRowRModel : NpOnBaseGrpcObject
+public sealed record DuckDbParquetRowRModel : NpOnBaseGrpcObject
 {
     public int PatientId { get; set; }
     public string? MetricName { get; set; }

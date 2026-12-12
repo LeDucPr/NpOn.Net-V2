@@ -18,8 +18,11 @@ public interface ITrackerLogBatchSink
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Kafka batch notification event emitted alongside ClickHouse log persistence.
+/// </summary>
 [ProtoContract]
-public sealed class TrackerLogKafkaBatchEvent : CommonMessageContent
+public sealed record TrackerLogKafkaBatchEvent : CommonMessageContent
 {
     [ProtoMember(1)] public string Topic { get; set; } = string.Empty;
     [ProtoMember(2)] public int SeverityBucket { get; set; }

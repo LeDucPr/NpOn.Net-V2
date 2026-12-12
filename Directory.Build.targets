@@ -1,5 +1,5 @@
 <Project>
-  <!-- Ensure library projects (including Sdk.Web with OutputType=Library in Common/Applications) are packable -->
+  <!-- Ensure all library projects (OutputType=Library) are packable into NuGet packages -->
   <PropertyGroup Condition="'$(OutputType)' == 'Library'">
     <IsPackable>true</IsPackable>
   </PropertyGroup>

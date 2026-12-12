@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <RootNamespace>MicroServices.Query.Service.NpOn.IQueryService</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Grpc.Net.ClientFactory" />
+        <PackageReference Include="NpOn.Grpc" />
+        <PackageReference Include="System.ServiceModel.Primitives" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\..\Contract\NpOn.QueryServiceCommand\NpOn.QueryServiceCommand.csproj" />
+      <ProjectReference Include="..\..\Contract\NpOn.QueryServiceReadModel\NpOn.QueryServiceReadModel.csproj" />
+    </ItemGroup>
+
+</Project>

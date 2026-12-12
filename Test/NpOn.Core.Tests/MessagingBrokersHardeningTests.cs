@@ -32,7 +32,7 @@ public class MessagingBrokersHardeningTests
     #region Test Models & Helpers
 
     [ProtoContract]
-    public class TestBrokerMessage : CommonMessageContent
+    public sealed record TestBrokerMessage : CommonMessageContent
     {
         [ProtoMember(1)] public string Payload { get; set; } = string.Empty;
     }

@@ -3,8 +3,11 @@ using ProtoBuf;
 
 namespace MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Commands;
 
+/// <summary>
+/// Command to create or update an account address entry.
+/// </summary>
 [ProtoContract]
-public class AccountAddressAddOrChangeCommand : BaseAccountCommand
+public sealed record AccountAddressAddOrChangeCommand : BaseAccountCommand
 {
     // [ProtoMember(1)] public Guid? Id { get; set; }
     [ProtoMember(2)] public required Guid AccountId { get; set; }
@@ -14,5 +17,4 @@ public class AccountAddressAddOrChangeCommand : BaseAccountCommand
     [ProtoMember(6)] public Guid? WardId { get; set; }
     [ProtoMember(7)] public string? AddressLine { get; set; }
     [ProtoMember(8)] public EAddressType AddressType { get; set; } = EAddressType.Other;
-
 }

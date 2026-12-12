@@ -34,7 +34,7 @@ public class YugaByteClusterMetaDto
     public List<string> Nodes { get; set; } = new();
 }
 
-public class YugaByteAllTypesRModel : NpOnBaseGrpcObject
+public sealed record YugaByteAllTypesRModel : NpOnBaseGrpcObject
 {
     public sbyte ColSByte { get; set; }
     public short ColSmallInt { get; set; }

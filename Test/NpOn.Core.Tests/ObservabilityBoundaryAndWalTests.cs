@@ -10,10 +10,17 @@ using Common.Extensions.NpOn.ICommonDb.DbCommands;
 using Common.Extensions.NpOn.ICommonDb.DbResults;
 using Common.Extensions.NpOn.Saga;
 using Common.Infrastructures.DbFactories.NpOn.PostgresDbFactory;
+using Common.Extensions.NpOn.CommonGrpcContract;
+using Common.Extensions.NpOn.HeaderConfig;
+using Common.Infrastructures.NpOn.KafkaExtCm.Events;
+using Common.Infrastructures.NpOn.KafkaExtCm.Senders;
+using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using NpOn.CommonGrpcCall;
 using NpgsqlTypes;
 using NpOn.Core.Tests.Infrastructure;
 
@@ -319,10 +326,11 @@ public sealed class ObservabilityBoundaryAndWalTests
             // 5. Real SagaAuditFlushWorker outage -> recovery emitting AuditSinkOutage & MergeDeltaAudited
             using var auditChannel = new SagaAuditChannel(16);
             var pgStub = new TogglePostgresAuditStub { ShouldFail = true };
+            var flushOptions = new SagaAuditFlushOptions { MaxBatchSize = 10, SkipNoOpAudits = false };
             using var flushWorker = new SagaAuditFlushWorker(
                 auditChannel,
-                postgresFactory: pgStub,
-                options: new SagaAuditFlushOptions { MaxBatchSize = 10, SkipNoOpAudits = false },
+                [new PostgresSagaAuditSink(pgStub, flushOptions)],
+                options: flushOptions,
                 telemetryObserver: observer);
 
             auditChannel.TryWrite(new SagaAuditBatch([
@@ -514,6 +522,142 @@ public sealed class ObservabilityBoundaryAndWalTests
                 Assert.True(display.Name!.All(ch => ch <= 127), $"{enumType.Name}.{field.Name} Display.Name must be ASCII English.");
             }
         }
+    }
+
+    [Fact]
+    public void SensitiveDataMasker_MasksOtpPinPasswdPasscodePrivateKey_AndEscapedJson()
+    {
+        string rawJson = """
+            {"otp":"123456","pin":9876,"passwd":"p1","passcode":"pc2","private_key":"-----BEGIN KEY-----","username":"alice"}
+            """;
+        string maskedJson = SensitiveDataMasker.MaskPayload(rawJson, "application/json");
+        Assert.DoesNotContain("123456", maskedJson);
+        Assert.DoesNotContain("9876", maskedJson);
+        Assert.DoesNotContain("\"p1\"", maskedJson);
+        Assert.DoesNotContain("\"pc2\"", maskedJson);
+        Assert.DoesNotContain("BEGIN KEY", maskedJson);
+        Assert.Contains("alice", maskedJson);
+
+        string escapedJson = "{\"payload\":\"{\\\"otp\\\":\\\"654321\\\",\\\"pin\\\":\\\"4321\\\",\\\"private_key\\\":\\\"secret-pem\\\"}\"}";
+        string maskedEscaped = SensitiveDataMasker.MaskPayload(escapedJson);
+        Assert.DoesNotContain("654321", maskedEscaped);
+        Assert.DoesNotContain("4321", maskedEscaped);
+        Assert.DoesNotContain("secret-pem", maskedEscaped);
+
+        string queryStr = "user=alice&otp=111222&pin=3334&passwd=pw9&passcode=pc9&private_key=k9";
+        string maskedQuery = SensitiveDataMasker.MaskQueryString(queryStr);
+        Assert.DoesNotContain("111222", maskedQuery);
+        Assert.DoesNotContain("3334", maskedQuery);
+        Assert.DoesNotContain("pw9", maskedQuery);
+        Assert.DoesNotContain("pc9", maskedQuery);
+        Assert.DoesNotContain("k9", maskedQuery);
+        Assert.Contains("user=alice", maskedQuery);
+    }
+
+    [Fact]
+    public void GrpcInterceptorBase_AddCallerMetadata_MergesCallerHeadersInsteadOfOverwriting()
+    {
+        var headerConfig = new GrpcHeaderConfig(
+            EGrpcEndUseType.ExternalServer,
+            new Dictionary<string, string>
+            {
+                ["x-service-origin"] = "sso-gateway",
+                ["x-caller-host"] = "default-host"
+            });
+
+        var interceptor = new TestHeaderCaptureInterceptor(headerConfig);
+        var callerHeaders = new Metadata
+        {
+            { "x-custom-trace", "trace-xyz" },
+            { "x-caller-host", "override-host" }
+        };
+
+        var method = new Method<string, string>(
+            MethodType.Unary,
+            "TestService",
+            "Ping",
+            Marshallers.StringMarshaller,
+            Marshallers.StringMarshaller);
+
+        var ctx = new ClientInterceptorContext<string, string>(
+            method,
+            "localhost",
+            new CallOptions(headers: callerHeaders));
+
+        Metadata? capturedHeaders = null;
+        interceptor.AsyncUnaryCall("req", ctx, (req, c) =>
+        {
+            capturedHeaders = c.Options.Headers;
+            return new AsyncUnaryCall<string>(
+                Task.FromResult("ok"),
+                Task.FromResult(new Metadata()),
+                () => Status.DefaultSuccess,
+                () => [],
+                () => { });
+        });
+
+        Assert.NotNull(capturedHeaders);
+        Assert.Equal("sso-gateway", capturedHeaders!.GetValue("x-service-origin"));
+        Assert.Equal("trace-xyz", capturedHeaders.GetValue("x-custom-trace"));
+        Assert.Equal("override-host", capturedHeaders.GetValue("x-caller-host"));
+    }
+
+    [Fact]
+    public void KafkaProducer_ResolveTopicName_RoutesByKafkaTopicHeaderAndSeverityEventType()
+    {
+        var headerEvent = new KafkaEvent<TestKafkaPayload>
+        {
+            EventType = "anything",
+            Headers = new Dictionary<string, string> { ["kafka_topic"] = "npon.logs.warning" }
+        };
+        Assert.Equal("npon.logs.warning", KafkaProducer.ResolveTopicName(headerEvent, "npon.logs.normal", "fallback"));
+
+        var errorEvent = new KafkaEvent<TestKafkaPayload> { EventType = "GatewayErrorEvent" };
+        Assert.Equal("npon.logs.error", KafkaProducer.ResolveTopicName(errorEvent, "npon.logs.normal", "fallback"));
+
+        var warnEvent = new KafkaEvent<TestKafkaPayload> { EventType = "WarningAuditEvent" };
+        Assert.Equal("npon.logs.warning", KafkaProducer.ResolveTopicName(warnEvent, "npon.logs.error", "fallback"));
+
+        var normalEvent = new KafkaEvent<TestKafkaPayload> { EventType = "npon.logs.normal" };
+        Assert.Equal("npon.logs.normal", KafkaProducer.ResolveTopicName(normalEvent, "npon.logs.error", "fallback"));
+    }
+
+    [Fact]
+    public void TrackerLogChannelPublisher_DropOldestEviction_IncrementsMetricsAndDroppedCount()
+    {
+        var metrics = new TrackerClientMetrics(new TrackerPipelineOptions { ServiceName = "DropTest", Enabled = true });
+        var publisher = new TrackerLogChannelPublisher(errorCapacity: 2, warningCapacity: 2, normalCapacity: 2, metrics: metrics);
+
+        for (int i = 0; i < 5; i++)
+        {
+            publisher.TryPublish(new TrackerTelemetryRecord
+            {
+                TraceId = $"err-{i}",
+                SeverityBucket = ETrackerPipelineSeverity.Error,
+                Level = ETrackerPipelineLogLevel.Error,
+                Message = $"e{i}"
+            });
+            publisher.TryPublish(new TrackerTelemetryRecord
+            {
+                TraceId = $"warn-{i}",
+                SeverityBucket = ETrackerPipelineSeverity.Warning,
+                Level = ETrackerPipelineLogLevel.Warning,
+                Message = $"w{i}"
+            });
+        }
+
+        Assert.Equal(3, publisher.GetDroppedCount(ETrackerPipelineSeverity.Error));
+        Assert.Equal(3, publisher.GetDroppedCount(ETrackerPipelineSeverity.Warning));
+
+        string promText = metrics.Collect();
+        Assert.Contains("npon_service_tracker_dropped_total{service=\"DropTest\"} 6", promText);
+    }
+
+    private sealed record TestKafkaPayload : CommonMessageContent;
+
+    private sealed class TestHeaderCaptureInterceptor(GrpcHeaderConfig headerConfig)
+        : GrpcInterceptorBase(NullLogger<GrpcInterceptorBase>.Instance, headerConfig, isUseLogUnaryCall: false)
+    {
     }
 
     private sealed class SpyTrackerLogPublisher : ITrackerLogPublisher

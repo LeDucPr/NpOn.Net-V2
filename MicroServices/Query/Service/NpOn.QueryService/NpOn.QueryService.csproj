@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <RollForward>LatestMajor</RollForward>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+        <RootNamespace>MicroServices.Query.Service.NpOn.QueryService</RootNamespace>
+
+        <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
+        <ContainerImageName>npon-v2-aiot-backend-queryservice</ContainerImageName>
+        <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled</ContainerBaseImage>
+        <ContainerImageTag>latest</ContainerImageTag>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="NpOn.ITrackerService" />
+        <PackageReference Include="NpOn.Core" />
+        <PackageReference Include="NpOn.Data.Abstractions" />
+        <PackageReference Include="NpOn.Data" />
+        <PackageReference Include="NpOn.Data.Postgres" />
+        <PackageReference Include="NpOn.Data.Redis" />
+        <PackageReference Include="NpOn.Grpc" />
+        <PackageReference Include="NpOn.Hosting.AspNetCore" />
+        <PackageReference Include="NpOn.Observability.Tracker" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\Contract\NpOn.QueryServiceCommand\NpOn.QueryServiceCommand.csproj" />
+        <ProjectReference Include="..\..\Contract\NpOn.QueryServiceReadModel\NpOn.QueryServiceReadModel.csproj" />
+        <ProjectReference Include="..\..\Definitions\NpOn.QueryConstant\NpOn.QueryConstant.csproj"/>
+        <ProjectReference Include="..\NpOn.IQueryService\NpOn.IQueryService.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Content Include="..\..\..\..\.dockerignore">
+          <Link>.dockerignore</Link>
+        </Content>
+        <Content Include="appsettings.yaml">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
+    </ItemGroup>
+
+</Project>

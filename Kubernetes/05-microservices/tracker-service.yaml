@@ -70,7 +70,7 @@ spec:
               value: "http://127.0.0.1"
             - name: HostPort
               value: "40003"
-            - name: GeneralServiceUrl
+            - name: QueryServiceUrl
               value: "http://127.0.0.1:15000"
             - name: AccountServiceUrl
               value: "http://127.0.0.1:15004"

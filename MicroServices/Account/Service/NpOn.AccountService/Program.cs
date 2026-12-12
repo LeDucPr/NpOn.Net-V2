@@ -5,10 +5,9 @@ using Common.Applications.ApplicationsExtensions.NpOn.RabbitMqAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.RedisAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.TrackerLogAppExtUse;
 using Common.Applications.ApplicationsExtensions.NpOn.ZeroMqAppExtUse;
-using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Common.Applications.NpOn.CommonApplication;
 using Common.Applications.NpOn.CommonApplication.Extensions;
 using Common.Applications.NpOn.CommonApplication.Services;
-using Common.Applications.NpOn.CommonHttpApplication;
 using Common.Extensions.NpOn.CommonEnums;
 using Common.Extensions.NpOn.CommonEnums.AppConfigEnums;
 using Common.Extensions.NpOn.CommonInternalCache.ObjectPoolings;
@@ -24,22 +23,29 @@ using MicroServices.Account.Service.NpOn.AccountService.RedisBroadcast;
 using MicroServices.Account.Service.NpOn.AccountService.Services;
 using MicroServices.Account.Service.NpOn.IAccountService;
 using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter;
-using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.GeneralProtoClient;
+using MicroServices.Account.StorageAdapter.NpOn.AccountStorageAdapter.QueryProtoClient;
 using MicroServices.Account.StorageAdapter.NpOn.IAccountStorageAdapter;
+using MicroServices.Tracker.Service.NpOn.ITrackerService;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using NpOn.CommonGrpcCall;
-using NpOn.Protos.Account.V1;
-using NpOn.Protos.Tracker.V1;
+using ProtoBuf.Grpc.Server;
 
 namespace MicroServices.Account.Service.NpOn.AccountService;
 
-public sealed class Program : HttpCommonProgram
+/// <summary>
+/// Composition Root for the <c>NpOn.AccountService</c> gRPC microservice.
+/// </summary>
+public sealed class Program : GrpcWorkerProgram
 {
-    protected override bool UseControllers => false;
+    private const int DefaultGrpcPort = 40004;
+    private const int DefaultMetricsPort = 40104;
+    private const int DefaultObjectPoolSize = 100;
+
     protected override EInterServiceIdentity[] AllowedInterServiceIdentities =>
     [
         EInterServiceIdentity.Sso,
         EInterServiceIdentity.AccountService,
-        EInterServiceIdentity.GeneralService,
+        EInterServiceIdentity.QueryService,
         EInterServiceIdentity.TrackerService
     ];
 
@@ -49,7 +55,7 @@ public sealed class Program : HttpCommonProgram
 
     public static async Task Main(string[] args)
     {
-        Program program = new Program(args);
+        var program = new Program(args);
         await program.RunAsync();
     }
 
@@ -57,80 +63,82 @@ public sealed class Program : HttpCommonProgram
     {
         if (EApplicationConfiguration.IsUseGrpcStandardMode.GetAppSettingConfig().AsDefaultBool())
         {
-            var serviceName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
+            string serviceName = EApplicationConfiguration.AppName.GetAppSettingConfig().AsDefaultString();
+            services.AddNpOnKestrel()
+                .AddNpOnGrpc();
+
             services
-                .AddDefaultKestrelListenConfig(out _)
-                .AddGrpcDefaultMode()
                 .AddScoped<GrpcHeaderConfig>(sp => new GrpcHeaderConfig(
                     EGrpcEndUseType.InternalServer,
                     null,
                     sp.GetRequiredService<IInterServiceTokenService>(),
                     serviceName))
-                .AddConnectService(new GeneralProtoClientResolver(), null, EUrlConfiguration.GeneralServiceUrl)
-                .AddProtoConnectService<TrackerLogProtoService.TrackerLogProtoServiceClient>(EUrlConfiguration.TrackerServiceUrl)
-                .AddProtoConnectService(EUrlConfiguration.AccountServiceUrl, (s, url) =>
-                {
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountInfoProtoService.AccountInfoProtoServiceClient>(url);
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AuthenticationProtoService.AuthenticationProtoServiceClient>(url);
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountPermissionProtoService.AccountPermissionProtoServiceClient>(url);
-                    s.RegisterSchemaFirstGrpcClientLoadBalancing<AccountGroupProtoService.AccountGroupProtoServiceClient>(url);
-                });
+                .AddConnectService(new QueryProtoClientResolver(), null, EUrlConfiguration.QueryServiceUrl)
+                .AddConnectService(new TrackerServiceClientResolver(), null, EUrlConfiguration.TrackerServiceUrl);
 
             int grpcPort = EApplicationConfiguration.HostPort.GetAppSettingConfig().AsDefaultInt();
-            if (grpcPort <= 0) grpcPort = 40004;
-            int metricsPort = int.TryParse(Environment.GetEnvironmentVariable("MetricsPort"), out int parsedMetricsPort) && parsedMetricsPort > 0
+            if (grpcPort <= 0)
+            {
+                grpcPort = DefaultGrpcPort;
+            }
+
+            int metricsPort = int.TryParse(Environment.GetEnvironmentVariable("MetricsPort"), out int parsedMetricsPort) &&
+                              parsedMetricsPort > 0
                 ? parsedMetricsPort
-                : 40104;
+                : DefaultMetricsPort;
 
             services.Configure<KestrelServerOptions>(options =>
             {
-                options.ListenAnyIP(grpcPort, listenOptions =>
-                {
-                    listenOptions.Protocols = HttpProtocols.Http2;
-                });
-                options.ListenAnyIP(metricsPort, listenOptions =>
-                {
-                    listenOptions.Protocols = HttpProtocols.Http1;
-                });
+                options.ListenAnyIP(grpcPort, listenOptions => listenOptions.Protocols = HttpProtocols.Http2);
+                options.ListenAnyIP(metricsPort, listenOptions => listenOptions.Protocols = HttpProtocols.Http1);
             });
         }
 
-        // Register ObjectPoolStore and pre-allocate PostgresResultSetWrapper
-        IObjectPoolStore store = new ObjectPoolStore().PreAllocate(
-            () => new PostgresResultSetWrapper(),
-            100
-        );
-        services.AddSingleton<IObjectPoolStore>(_ => store);
-        services.AddSingleton(store);
-        services
-            .AddPostgres(poolStore: store)
+        IObjectPoolStore poolStore = new ObjectPoolStore().PreAllocate(
+            static () => new PostgresResultSetWrapper(),
+            DefaultObjectPoolSize);
+
+        services.AddNpOnData(opt => opt.ObjectPoolStore = poolStore)
+            .AddPostgres(poolStore: poolStore)
+            .AddPostgresReadReplicas(poolStore: poolStore)
             .AddRedis()
-            .AddSingleton<GeneralQuerySyncBroadcastTrigger>()
-            .AddRedisBroadcast(connectionString: null, typeof(GeneralQuerySyncBroadcastHandler));
+            .AddRedisBroadcast(connectionString: null, typeof(QuerySyncBroadcastHandler));
+        services.AddSingleton<QuerySyncBroadcastTrigger>();
 
         if (EApplicationConfiguration.IsStartAsync.GetAppSettingConfig().AsDefaultBool())
         {
             services.AddHostedService<HostingApp>();
         }
 
-        // rabbitMq & NpOn.Saga Plugin Core (Outbox + Inbox + Delta Audit)
+        var messagingBuilder = services.AddNpOnMessaging()
+            .AddZeroMqTwoWay(connectionString: null)
+            .AddZeroMqMultiClients([EUrlConfiguration.TrackerServiceUrl]);
+
         bool isUseRabbitMq = EApplicationConfiguration.IsUseRabbitMq.GetAppSettingConfig().AsDefaultBool();
         if (isUseRabbitMq)
         {
-            services.AddRabbitMq(); // rabbitMq
+            messagingBuilder.AddRabbitMq();
             services.AddSingleton<AccountSaveLoginRabbitMqConsumer>()
                 .AddHostedService<ConsumerHostedService<AccountSaveLoginRabbitMqConsumer>>();
             services.AddSingleton<AccountSaveLogoutRabbitMqConsumer>()
                 .AddHostedService<ConsumerHostedService<AccountSaveLogoutRabbitMqConsumer>>();
         }
 
-        services.AddTrackerLogPipeline();
+        bool isUseKafka = EApplicationConfiguration.IsUseKafka.GetAppSettingConfig().AsDefaultBool();
+        if (isUseKafka)
+        {
+            messagingBuilder.AddKafka();
+            services.AddTransient<AccountSaveLoginKafkaConsumer>()
+                .AddHostedService<ConsumerHostedService<AccountSaveLoginKafkaConsumer>>();
+        }
+
+        services.AddNpOnTracker();
 
         services.AddNpOnSaga(opt => opt.DefaultMaxOccRetries = 3)
-            .WithPostgreSqlOutbox()
-            .WithPostgreSqlInbox(opt => opt.MaxRetryBeforeDeadLetter = 3)
-            .WithResilientRabbitMq(opt => opt.TeardownTimeoutMs = 500)
-            .WithSagaOutboxRelay(opt =>
+            .UsePostgresOutbox()
+            .UsePostgresInbox(opt => opt.MaxRetryBeforeDeadLetter = 3)
+            .UseResilientRabbitMq(opt => opt.TeardownTimeoutMs = 500)
+            .UseRabbitMqOutboxRelay(opt =>
             {
                 opt.Enabled = isUseRabbitMq;
                 opt.ExchangeName = "NpOn.AccountService.Saga";
@@ -142,58 +150,37 @@ public sealed class Program : HttpCommonProgram
                 opt.RegisterTypedEvent<AccountSaveLoginEvent>();
                 opt.RegisterTypedEvent<AccountSaveLogoutEvent>();
             })
-            .WithDeltaAudit(opt => opt.FlushIntervalMs = 50);
+            .UsePostgresDeltaAudit(opt => opt.FlushIntervalMs = 50);
 
-        // kafka
-        bool isUseKafka = EApplicationConfiguration.IsUseKafka.GetAppSettingConfig().AsDefaultBool();
-        if (isUseKafka)
-        {
-            services.AddKafka(); // kafka
-            services.AddTransient<AccountSaveLoginKafkaConsumer>()
-                .AddHostedService<ConsumerHostedService<AccountSaveLoginKafkaConsumer>>();
-        }
-
-        // zeromq 
-        services.AddZeroMqTwoWay(connectionString: null);
-        services.AddZeroMqMultiClients([
-                EUrlConfiguration.TrackerServiceUrl
-            ]
-            /*, handler*/);
-
-        // Add Service
         services.AddTransient<IAccountInfoService, AccountInfoService>();
         services.AddTransient<IAuthenticationService, AuthenticationService>();
         services.AddTransient<IAccountPermissionService, AccountPermissionService>();
+        services.AddTransient<IAccountPermissionInternalService, AccountPermissionService>();
         services.AddTransient<IAccountGroupService, AccountGroupService>();
 
-        // Add Repository
         services.AddTransient<IAccountInfoStorageAdapter, AccountInfoStorageAdapter>();
         services.AddTransient<IAccountPermissionStorageAdapter, AccountPermissionStorageAdapter>();
         services.AddTransient<IAuthenticationStorageAdapter, AuthenticationStorageAdapter>();
         services.AddTransient<IAccountTokenAndPermissionRedisRepository, AccountTokenAndPermissionRedisRepository>();
         services.AddTransient<IAccountGroupStorageAdapter, AccountGroupStorageAdapter>();
+        services.AddTransient<IAccountDbQueryExecutor, AccountDbQueryExecutor>();
 
         return Task.CompletedTask;
     }
-
-    // protected override void ConfigureBasePipeline(WebApplication app)
-    // { app.MapGet("/", () => "NpOn.AccountService"); base.ConfigureBasePipeline(app); }
 
     protected override Task ConfigurePipeline(WebApplication app)
     {
         // Eagerly resolve RedisBroadcastFactoryWrapper so Pub/Sub subscriptions activate immediately on boot.
         _ = app.Services.GetService<IRedisBroadcastFactoryWrapper>();
 
-        // Add Map Grpc Service (Schema-First .proto + Code-First coexistence)
-        app.MapGrpcService<AccountInfoProtoGrpcService>();
-        app.MapGrpcService<AuthenticationProtoGrpcService>();
-        app.MapGrpcService<AccountPermissionProtoGrpcService>();
-        app.MapGrpcService<AccountGroupProtoGrpcService>();
         app.MapGrpcService<AccountInfoService>();
         app.MapGrpcService<AuthenticationService>();
         app.MapGrpcService<AccountPermissionService>();
         app.MapGrpcService<AccountGroupService>();
+        app.MapCodeFirstGrpcReflectionService();
+        app.ExportStandaloneProtoFileOnDev(typeof(IAuthenticationService).Assembly);
         app.MapTrackerClientMetrics();
+
         return Task.CompletedTask;
     }
 }

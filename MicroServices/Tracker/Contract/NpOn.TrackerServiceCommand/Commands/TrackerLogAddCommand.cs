@@ -4,8 +4,12 @@ using ProtoBuf;
 
 namespace MicroServices.Tracker.Contract.NpOn.TrackerServiceCommand.Commands;
 
+/// <summary>
+/// Command payload representing a structured telemetry/audit log entry pushed to TrackerService.
+/// </summary>
+[ProtoContract]
 [DataContract]
-public class TrackerLogAddCommand : BaseTrackerCommand
+public sealed record TrackerLogAddCommand : BaseTrackerCommand
 {
     [ProtoMember(1)]
     [DataMember(Order = 1)]
@@ -102,4 +106,24 @@ public class TrackerLogAddCommand : BaseTrackerCommand
     [ProtoMember(24)]
     [DataMember(Order = 24)]
     public string? ProcessUid { get; set; }
+
+    [ProtoMember(25)]
+    [DataMember(Order = 25)]
+    public string? SpanId { get; set; }
+
+    [ProtoMember(26)]
+    [DataMember(Order = 26)]
+    public string? ParentSpanId { get; set; }
+
+    [ProtoMember(27)]
+    [DataMember(Order = 27)]
+    public string? TargetService { get; set; }
+
+    [ProtoMember(28)]
+    [DataMember(Order = 28)]
+    public string? TargetEndpoint { get; set; }
+
+    [ProtoMember(29)]
+    [DataMember(Order = 29)]
+    public string? AttributesJson { get; set; }
 }

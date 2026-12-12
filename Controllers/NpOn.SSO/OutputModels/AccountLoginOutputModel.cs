@@ -3,8 +3,11 @@ using System.Runtime.Serialization;
 
 namespace Controllers.NpOn.SSO.OutputModels;
 
+/// <summary>
+/// Login response output DTO containing access token, refresh token, and session metadata.
+/// </summary>
 [DataContract]
-public class AccountLoginOutputModel
+public sealed record AccountLoginOutputModel
 {
     [DataMember(Order = 1)] public required Guid AccountId { get; set; }
     [DataMember(Order = 2)] public required EAuthentication AuthType { get; set; }

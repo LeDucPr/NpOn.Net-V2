@@ -8,7 +8,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <PackageReference Include="NpOn.ZeroMqExtCm" />
+      <PackageReference Include="NpOn.Core" />
+      <PackageReference Include="NpOn.Messaging.ZeroMq" />
     </ItemGroup>
 
     <ItemGroup>
