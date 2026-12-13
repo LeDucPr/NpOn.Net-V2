@@ -45,7 +45,23 @@ public abstract class CommonProgram
 
     protected async Task RunAsync()
     {
-        var builder = CreateDefaultBuilder(Args);
+        var app = await BuildHostAsync(Args).ConfigureAwait(false);
+        await app.RunAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Builds and configures the <see cref="WebApplication"/> host and request pipeline without starting Kestrel.
+    /// </summary>
+    /// <param name="args">Command-line arguments passed to the host builder.</param>
+    /// <returns>The configured <see cref="WebApplication"/> instance.</returns>
+    protected internal WebApplication BuildHost(string[] args)
+        => BuildHostAsync(args).GetAwaiter().GetResult();
+
+    private async Task<WebApplication> BuildHostAsync(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+
+        var builder = CreateDefaultBuilder(args);
         await builder.Services.AddCollectionServices(async services =>
         {
 #pragma warning disable CS0618
@@ -77,7 +93,7 @@ public abstract class CommonProgram
             return appConfig;
         }).ConfigureAwait(false);
 
-        await app.RunAsync().ConfigureAwait(false);
+        return app;
     }
 
     [Obsolete("Prefer GrpcWorkerProgram / HttpEdgeProgram or fluent AddNpOnGrpcWorker() / AddNpOnHttpEdge().")]
@@ -174,14 +190,18 @@ public abstract class CommonProgram
             AppContext.SetSwitch("System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport", true);
         }
 
-        bool isDevelopment = _hostEnvironment?.IsDevelopment()
-            ?? string.Equals(
-                Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
-                ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"),
-                Environments.Development,
-                StringComparison.OrdinalIgnoreCase);
-        string interServiceSecret =
-            EApplicationConfiguration.InterServiceSecretKey.GetAppSettingConfig().AsDefaultString();
+        bool isDevelopment = _configuration != null
+            ? ProductionSecretGuard.ResolveIsDevEnvironment(_configuration, _hostEnvironment)
+            : _hostEnvironment?.IsDevelopment()
+              ?? string.Equals(
+                  Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                  ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"),
+                  Environments.Development,
+                  StringComparison.OrdinalIgnoreCase);
+        string interServiceSecret = (_configuration != null
+                ? _configuration.ResolveConfigValue(EApplicationConfiguration.InterServiceSecretKey)
+                : EApplicationConfiguration.InterServiceSecretKey.GetAppSettingConfig())
+            .AsDefaultString();
         string resolvedSecret = ResolveAndValidateInterServiceSecret(isDevelopment, interServiceSecret);
 
         int tokenLifetimeMinutes = EApplicationConfiguration.InterServiceTokenLifetimeMinutes.GetAppSettingConfig()
@@ -378,6 +398,11 @@ public abstract class CommonProgram
         builder.Configuration.InitConfigs(
             typeof(EApplicationConfiguration),
             typeof(EUrlConfiguration));
+
+        string? appName = builder.Configuration.ResolveConfigValue(EApplicationConfiguration.AppName);
+        bool requireJwtSigningKey = UseControllers ||
+                                    string.Equals(appName?.Trim(), "AccountService", StringComparison.OrdinalIgnoreCase);
+        ProductionSecretGuard.ValidateOrThrow(builder.Configuration, builder.Environment, requireJwtSigningKey);
 
         var authMode = InterServiceAuthConfigHelper.ResolveAuthMode();
         string hostDomain = builder.Configuration.TryGetConfig(EApplicationConfiguration.HostDomain).AsDefaultString();

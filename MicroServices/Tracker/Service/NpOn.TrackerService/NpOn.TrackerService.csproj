@@ -9,7 +9,7 @@
         <RootNamespace>MicroServices.Tracker.Service.NpOn.TrackerService</RootNamespace>
 
         <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
-        <ContainerImageName>npon-v2-aiot-backend-trackerservice</ContainerImageName>
+        <ContainerRepository>npon-v2-aiot-backend-trackerservice</ContainerRepository>
         <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled</ContainerBaseImage>
         <ContainerImageTag>latest</ContainerImageTag>
     </PropertyGroup>

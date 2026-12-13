@@ -9,7 +9,7 @@
         <RootNamespace>MicroServices.Query.Service.NpOn.QueryService</RootNamespace>
 
         <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
-        <ContainerImageName>npon-v2-aiot-backend-queryservice</ContainerImageName>
+        <ContainerRepository>npon-v2-aiot-backend-queryservice</ContainerRepository>
         <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled</ContainerBaseImage>
         <ContainerImageTag>latest</ContainerImageTag>
     </PropertyGroup>

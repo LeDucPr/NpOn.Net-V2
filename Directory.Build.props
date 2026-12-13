@@ -2,9 +2,28 @@
   <PropertyGroup>
     <RepoRootDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)'))</RepoRootDir>
     <CommonPackagesDir>$(RepoRootDir)artifacts\packages\</CommonPackagesDir>
-    <NpOnPackageVersion>2.0.0</NpOnPackageVersion>
+    <NpOnPackageVersion Condition="'$(NpOnPackageVersion)' == ''">2.0.0</NpOnPackageVersion>
     <Version>$(NpOnPackageVersion)</Version>
     <PackageVersion>$(NpOnPackageVersion)</PackageVersion>
-    <DebugType Condition="'$(DebugType)' == ''">embedded</DebugType>
+    <DebugType Condition="'$(DebugType)' == ''">portable</DebugType>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Authors>LeDucPr</Authors>
+    <Company>NpOn.Net</Company>
+    <Product>NpOn.Net-V2</Product>
+    <Copyright>Copyright (c) 2026 LeDucPr</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/LeDucPr/NpOn.Net-V2</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/LeDucPr/NpOn.Net-V2</PackageProjectUrl>
+    <PackageTags>dotnet;microservices;udal;il-emit;zero-allocation;grpc;saga;npon</PackageTags>
+    <Description Condition="'$(Description)' == ''">NpOn.Net-V2 reusable platform library ($(MSBuildProjectName)) featuring Unified UDAL, Dynamic IL Emit, Zero-Allocation pooling, Code-First gRPC, and lock-free Saga orchestration.</Description>
   </PropertyGroup>
 </Project>

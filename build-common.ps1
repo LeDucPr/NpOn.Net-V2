@@ -9,7 +9,8 @@
 # ==============================================================================
 param(
     [switch]$Force = $false,
-    [string]$Configuration = "Release"
+    [string]$Configuration = "Release",
+    [string]$PackageVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,14 +26,23 @@ if (-not (Test-Path $packagesDir)) {
     New-Item -ItemType Directory -Path $packagesDir -Force | Out-Null
 }
 
-# Read package version from Directory.Build.props
-$pkgVersion = "2.0.0"
-$buildPropsPath = Join-Path $rootDir "Directory.Build.props"
-if (Test-Path $buildPropsPath) {
-    $propsContent = Get-Content $buildPropsPath -Raw
-    if ($propsContent -match "<NpOnPackageVersion>\s*([^<\s]+)\s*</NpOnPackageVersion>") {
-        $pkgVersion = $matches[1]
+# Resolve effective package version: explicit -PackageVersion -> $env:NpOnPackageVersion -> Directory.Build.props -> "2.0.0"
+$pkgVersion = ""
+if (-not [string]::IsNullOrWhiteSpace($PackageVersion)) {
+    $pkgVersion = $PackageVersion.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:NpOnPackageVersion)) {
+    $pkgVersion = $env:NpOnPackageVersion.Trim()
+} else {
+    $buildPropsPath = Join-Path $rootDir "Directory.Build.props"
+    if (Test-Path $buildPropsPath) {
+        $propsContent = Get-Content $buildPropsPath -Raw
+        if ($propsContent -match "<NpOnPackageVersion(?:\s+[^>]*)?>\s*([^<\s]+)\s*</NpOnPackageVersion>") {
+            $pkgVersion = $matches[1].Trim()
+        }
     }
+}
+if ([string]::IsNullOrWhiteSpace($pkgVersion)) {
+    $pkgVersion = "2.0.0"
 }
 
 # Discover NuGet global-packages cache directory
@@ -86,19 +96,22 @@ $phase2Projects = @(
 
 $allProjects = @($phase1Projects + $phase2Projects)
 
-# Prune stale/deleted legacy .nupkg files from artifacts/packages so consumers never resolve evicted packages
+# Prune stale/deleted legacy .nupkg and .snupkg files from artifacts/packages so consumers never resolve evicted packages
 $activeNupkgNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$activeSnupkgNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 foreach ($projPath in $allProjects) {
     $pName = [System.IO.Path]::GetFileNameWithoutExtension($projPath)
     [void]$activeNupkgNames.Add("$pName.$pkgVersion.nupkg")
+    [void]$activeSnupkgNames.Add("$pName.$pkgVersion.snupkg")
 }
 $prunedCount = 0
 foreach ($existingNupkg in (Get-ChildItem -Path $packagesDir -Filter "*.nupkg" -File)) {
     if (-not $activeNupkgNames.Contains($existingNupkg.Name)) {
         Remove-Item -Path $existingNupkg.FullName -Force -ErrorAction SilentlyContinue
-        if ($globalPackagesDir -and $existingNupkg.Name -match "^(.+?)\.$([regex]::Escape($pkgVersion))\.nupkg$") {
+        if ($globalPackagesDir -and $existingNupkg.Name -match "^(.+?)\.(\d+\.\d+\.\d+(?:[-+].+)?)\.nupkg$") {
             $stalePkgId = $matches[1].ToLowerInvariant()
-            $staleCacheDir = Join-Path $globalPackagesDir (Join-Path $stalePkgId $pkgVersion)
+            $stalePkgVer = $matches[2]
+            $staleCacheDir = Join-Path $globalPackagesDir (Join-Path $stalePkgId $stalePkgVer)
             if (Test-Path $staleCacheDir) {
                 Remove-Item -Path $staleCacheDir -Recurse -Force -ErrorAction SilentlyContinue
             }
@@ -106,13 +119,19 @@ foreach ($existingNupkg in (Get-ChildItem -Path $packagesDir -Filter "*.nupkg" -
         $prunedCount++
     }
 }
+foreach ($existingSnupkg in (Get-ChildItem -Path $packagesDir -Filter "*.snupkg" -File)) {
+    if (-not $activeSnupkgNames.Contains($existingSnupkg.Name)) {
+        Remove-Item -Path $existingSnupkg.FullName -Force -ErrorAction SilentlyContinue
+        $prunedCount++
+    }
+}
 if ($prunedCount -gt 0) {
-    Write-Host "[COMMON PRUNE] Evicted $prunedCount stale .nupkg file(s) from $packagesDir." -ForegroundColor DarkYellow
+    Write-Host "[COMMON PRUNE] Evicted $prunedCount stale package file(s) from $packagesDir." -ForegroundColor DarkYellow
 }
 
-# Compute shared root config hash (Directory.Build.*, Directory.Packages.props, nuget.config)
+# Compute shared root config hash (Directory.Build.*, Directory.Packages.props, NuGet.Config, README.md, LICENSE)
 $md5 = [System.Security.Cryptography.MD5]::Create()
-$rootConfigFiles = @("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "NuGet.Config") |
+$rootConfigFiles = @("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "NuGet.Config", "README.md", "LICENSE") |
     ForEach-Object { Join-Path $rootDir $_ } |
     Where-Object { Test-Path $_ }
 $rootMs = [System.IO.MemoryStream]::new()
@@ -153,6 +172,7 @@ foreach ($projPath in $allProjects) {
     $projDir = [System.IO.Path]::GetDirectoryName($projPath)
     $projName = [System.IO.Path]::GetFileNameWithoutExtension($projPath)
     $targetNupkg = Join-Path $packagesDir "$projName.$pkgVersion.nupkg"
+    $targetSnupkg = Join-Path $packagesDir "$projName.$pkgVersion.snupkg"
 
     $files = @(Get-ChildItem -Path $projDir -Recurse -Include "*.cs", "*.csproj" |
         Where-Object { $_.FullName -notmatch "[\\/](bin|obj)[\\/]" } |
@@ -177,7 +197,7 @@ foreach ($projPath in $allProjects) {
     }
     $currentHashes[$relKey] = $hashStr
 
-    $isMissingNupkg = -not (Test-Path $targetNupkg)
+    $isMissingNupkg = (-not (Test-Path $targetNupkg)) -or (-not (Test-Path $targetSnupkg))
     $isChanged = (-not $previousHashes.ContainsKey($relKey)) -or ($previousHashes[$relKey] -ne $hashStr)
 
     if ($Force -or $rootConfigChanged -or $isMissingNupkg -or $isChanged) {
@@ -221,7 +241,7 @@ function Invoke-PackPhase {
     if ($dirtyInPhase.Count -eq 1) {
         $singleProj = $dirtyInPhase[0]
         $pName = [System.IO.Path]::GetFileNameWithoutExtension($singleProj)
-        $out = dotnet pack $singleProj -c $Configuration -o $packagesDir -p:NuspecProperties="version=$pkgVersion" -nr:false --nologo 2>&1
+        $out = dotnet pack $singleProj -c $Configuration -o $packagesDir -p:NpOnPackageVersion=$pkgVersion -p:NuspecProperties="version=$pkgVersion" -nr:false --nologo 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[COMMON PACK ERROR] Failed to pack $pName!" -ForegroundColor Red
             $out | ForEach-Object { Write-Host $_ -ForegroundColor Red }
@@ -240,7 +260,7 @@ function Invoke-PackPhase {
         Set-Content -Path $tempSlnx -Value $sb.ToString() -Encoding UTF8
 
         try {
-            $out = dotnet pack $tempSlnx -c $Configuration -o $packagesDir -p:NuspecProperties="version=$pkgVersion" -m:4 -nr:false --nologo 2>&1
+            $out = dotnet pack $tempSlnx -c $Configuration -o $packagesDir -p:NpOnPackageVersion=$pkgVersion -p:NuspecProperties="version=$pkgVersion" -m:4 -nr:false --nologo 2>&1
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "[COMMON PACK ERROR] Failed during batch pack [$PhaseName]!" -ForegroundColor Red
                 $out | ForEach-Object { Write-Host $_ -ForegroundColor Red }

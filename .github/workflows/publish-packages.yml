@@ -1,0 +1,95 @@
+name: Publish NpOn NuGet Packages to GitHub Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      package_version:
+        description: 'Optional NuGet package version override (e.g. 2.0.1)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Pack, verify, and upload artifacts without pushing to GitHub Packages'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-packages:
+    name: Pack, Verify & Publish NpOn NuGet Packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          include-prerelease: true
+
+      - name: Resolve Package Version
+        id: version
+        shell: bash
+        run: |
+          RAW_INPUT="${{ inputs.package_version }}"
+          RAW_INPUT="$(echo "${RAW_INPUT}" | tr -d '[:space:]')"
+
+          if [ -n "${RAW_INPUT}" ]; then
+            PKG_VERSION="${RAW_INPUT#v}"
+          elif [ "${{ github.event_name }}" = "release" ] && [ -n "${{ github.event.release.tag_name }}" ]; then
+            TAG_NAME="${{ github.event.release.tag_name }}"
+            PKG_VERSION="${TAG_NAME#v}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_NAME="${{ github.ref_name }}"
+            PKG_VERSION="${TAG_NAME#v}"
+          else
+            PKG_VERSION="$(grep -oE '<NpOnPackageVersion[^>]*>[^<]+</NpOnPackageVersion>' Directory.Build.props | sed -E 's/<[^>]+>//g' | head -n1 | tr -d '[:space:]')"
+          fi
+
+          if [ -z "${PKG_VERSION}" ]; then
+            PKG_VERSION="2.0.0"
+          fi
+
+          echo "pkg_version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved NuGet package version: ${PKG_VERSION}"
+
+      - name: Pack NpOn.* Libraries & Shared Contracts
+        run: pwsh ./build-common.ps1 -Force -Configuration Release -PackageVersion "${{ steps.version.outputs.pkg_version }}"
+
+      - name: Restore Solution Dependencies
+        run: dotnet restore NpOnV2.sln -p:NpOnPackageVersion="${{ steps.version.outputs.pkg_version }}"
+
+      - name: Build Solution (Release)
+        run: dotnet build NpOnV2.sln -c Release --no-restore -p:NpOnPackageVersion="${{ steps.version.outputs.pkg_version }}"
+
+      - name: Run Offline Unit Tests
+        run: dotnet test Test/NpOn.Core.Tests/NpOn.Core.Tests.csproj -c Release --no-build --filter "Category!=Integration" --verbosity normal
+
+      - name: Upload NuGet (.nupkg) & Symbol (.snupkg) Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: npon-nuget-packages-${{ steps.version.outputs.pkg_version }}
+          path: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/*.snupkg
+          if-no-files-found: error
+
+      - name: Push NpOn.* Packages to GitHub Packages
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          dotnet nuget push "artifacts/packages/*.nupkg" \
+            --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+            --api-key "${{ secrets.GITHUB_TOKEN }}" \
+            --skip-duplicate \
+            --no-symbols

@@ -1,8 +1,8 @@
 ﻿# NpOn.Net-V2 Agent Harness Report
-- **Thoi gian chay**: 2026-12-12 09:05:05
+- **Thoi gian chay**: 2026-12-13 17:53:06
 - **Ket qua tong the**: **SUCCESS**
 - **Che do chay**: LiveIntegration=False | IncludeChaos=False | RunBenchmarks=False
-- **Tong thoi gian**: 80.06 giay
+- **Tong thoi gian**: 82.51 giay
 - **Moi truong**: .NET 10.0.200-preview.0.26103.119 | Microsoft Windows NT 10.0.22621.0 | 32 CPU Cores
 
 ---
@@ -11,9 +11,9 @@
 
 | Giai doan | Trang thai | Thoi gian | Chi tiet |
 |---|---|---|---|
-| **1. Kien truc, CPM & Compilation** | PASS | 15259.89 ms | Errors: 0, Warnings: 1028, Violations: 0 |
-| **2. Test & Verification** | PASS | 59761.63 ms | Passed: 543/543, Skipped: 0 (Filter: Category!=Integration&Category!=IntegrationLive&Category!=IntegrationChaos) |
-| **3. Hieu nang & Zero-Allocation** | PASS | 4520.94 ms | Suites: 4, MinOps: 135165 ops/s, MaxOps: 35014006 ops/s, Max GC Gen2: 0 |
+| **1. Kien truc, CPM & Compilation** | PASS | 17666.84 ms | Errors: 0, Warnings: 0, Violations: 0 |
+| **2. Test & Verification** | PASS | 59502.95 ms | Passed: 586/586, Skipped: 0 (Filter: Category!=Integration&Category!=IntegrationLive&Category!=IntegrationChaos) |
+| **3. Hieu nang & Zero-Allocation** | PASS | 4731.53 ms | Suites: 4, MinOps: 174001 ops/s, MaxOps: 35448423 ops/s, Max GC Gen2: 0 |
 | **4. De doc cho nguoi** | PASS | - | CLI Dashboard formatted & Markdown exported |
 | **5. Debug & Chuan doan** | PASS | - | IL OpCode stacks balanced, Protocol probes & CPM verified |
 
@@ -35,9 +35,9 @@
 
 | Suite | Iterations | Ops/sec | GC Gen0 / Gen1 / Gen2 | ExactAllocBytes |
 |---|---:|---:|---:|---:|
-| CompiledSagaMetadata_PooledRow | 10000 | 415439 | 0 / 0 / 0 | 1360192 B |
-| CompiledSagaMetadata_UnboxedZeroAlloc | 10000 | 35014006 | 0 / 0 / 0 | 0 B |
-| PageObjectMapper_ToList_AccountRModel | 10000 | 335205 | 0 / 0 / 0 | 2560040 B |
-| DynamicObjectMapper_ToList_AccountRModel | 10000 | 135165 | 0 / 0 / 0 | 8640472 B |
+| CompiledSagaMetadata_PooledRow | 10000 | 415792 | 0 / 0 / 0 | 1360040 B |
+| CompiledSagaMetadata_UnboxedZeroAlloc | 10000 | 35448423 | 0 / 0 / 0 | 0 B |
+| PageObjectMapper_ToList_AccountRModel | 10000 | 448664 | 0 / 0 / 0 | 2560040 B |
+| DynamicObjectMapper_ToList_AccountRModel | 10000 | 174001 | 0 / 0 / 0 | 8640472 B |
 
 - **3-Way NpOn.OmsDapper**: Ran=False, Ok=True

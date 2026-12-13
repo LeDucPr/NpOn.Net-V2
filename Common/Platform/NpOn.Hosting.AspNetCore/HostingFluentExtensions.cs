@@ -6,6 +6,7 @@ using Common.Extensions.NpOn.HeaderConfig;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using NpOn.CommonGrpcCall;
 
 namespace Common.Applications.NpOn.CommonApplication;
@@ -16,13 +17,46 @@ namespace Common.Applications.NpOn.CommonApplication;
 public static class HostingFluentExtensions
 {
     /// <summary>
+    /// Validates production secret configuration immediately during service registration and fails fast if
+    /// default development credentials or weak keys are active outside development mode.
+    /// </summary>
+    /// <param name="services">The DI service collection.</param>
+    /// <param name="configuration">Configuration root or section to validate.</param>
+    /// <param name="hostEnvironment">Optional ASP.NET Core host environment fallback.</param>
+    /// <param name="requireJwtSigningKey">
+    /// <see langword="true"/> for hosts that issue or validate user JWTs (HTTP edge gateways or AccountService).
+    /// </param>
+    /// <returns>The same <see cref="IServiceCollection"/> instance for fluent chaining.</returns>
+    public static IServiceCollection AddNpOnProductionSecretGuard(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        IHostEnvironment? hostEnvironment = null,
+        bool requireJwtSigningKey = false)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        ProductionSecretGuard.ValidateOrThrow(configuration, hostEnvironment, requireJwtSigningKey);
+        return services;
+    }
+
+    /// <summary>
     /// Registers lightweight core services required by internal gRPC worker hosts without MVC/CORS/Cookie bloat.
     /// </summary>
     public static IServiceCollection AddNpOnGrpcWorker(
         this IServiceCollection services,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IHostEnvironment? hostEnvironment = null)
     {
         ArgumentNullException.ThrowIfNull(services);
+        if (configuration != null)
+        {
+            string? appName = configuration.ResolveConfigValue(EApplicationConfiguration.AppName);
+            bool requireJwtSigningKey =
+                string.Equals(appName?.Trim(), "AccountService", StringComparison.OrdinalIgnoreCase);
+            ProductionSecretGuard.ValidateOrThrow(configuration, hostEnvironment, requireJwtSigningKey);
+        }
+
         services.AddHttpContextAccessor();
         services.AddNpOnLogging(configuration);
         return services;
@@ -34,9 +68,14 @@ public static class HostingFluentExtensions
     /// </summary>
     public static IServiceCollection AddNpOnHttpEdge(
         this IServiceCollection services,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IHostEnvironment? hostEnvironment = null)
     {
         ArgumentNullException.ThrowIfNull(services);
+        if (configuration != null)
+        {
+            ProductionSecretGuard.ValidateOrThrow(configuration, hostEnvironment, requireJwtSigningKey: true);
+        }
 
         services.AddHttpContextAccessor();
         services

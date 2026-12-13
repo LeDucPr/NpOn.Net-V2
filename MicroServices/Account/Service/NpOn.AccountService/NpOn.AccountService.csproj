@@ -9,7 +9,7 @@
         <RootNamespace>MicroServices.Account.Service.NpOn.AccountService</RootNamespace>
 
         <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
-        <ContainerImageName>npon-v2-aiot-backend-accountservice</ContainerImageName>
+        <ContainerRepository>npon-v2-aiot-backend-accountservice</ContainerRepository>
         <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled</ContainerBaseImage>
         <ContainerImageTag>latest</ContainerImageTag>
 

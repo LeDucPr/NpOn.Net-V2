@@ -12,9 +12,7 @@
     <ItemGroup>
         <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
         <PackageReference Include="NetMQ" />
-        <PackageReference Include="NetMQ.ReactiveExtensions" />
         <PackageReference Include="Polly" />
-        <PackageReference Include="System.Reactive" />
     </ItemGroup>
 
     <ItemGroup>

@@ -3,4 +3,19 @@
   <PropertyGroup Condition="'$(OutputType)' == 'Library'">
     <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsPackable)' == 'true'">
+    <IncludeSymbols>true</IncludeSymbols>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <!-- Keep host publish outputs and chiseled container images free of XML doc files -->
+  <PropertyGroup Condition="'$(OutputType)' != 'Library'">
+    <PublishDocumentationFile>false</PublishDocumentationFile>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' == 'true' And Exists('$(RepoRootDir)README.md')">
+    <None Include="$(RepoRootDir)README.md" Pack="true" PackagePath="" Visible="false" />
+  </ItemGroup>
 </Project>
