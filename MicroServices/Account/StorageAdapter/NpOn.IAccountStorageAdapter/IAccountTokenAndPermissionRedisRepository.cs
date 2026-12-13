@@ -16,4 +16,7 @@ public interface IAccountTokenAndPermissionRedisRepository
 
     Task<bool> DeleteCachingPermissionExceptionsByAccountId(string accountId);
     Task<bool> DeleteCachingPermissionExceptionsByAccountIds(string[] accountIds);
+
+    Task<bool> MarkSessionRevoked(string sessionId) => Task.FromResult(false);
+    Task<bool> IsSessionRevoked(string sessionId) => Task.FromResult(false);
 }

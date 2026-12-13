@@ -163,4 +163,47 @@ public class AccountTokenAndPermissionRedisRepository
     }
 
     #endregion Permission
+
+    #region Session Revocation
+
+    public async Task<bool> MarkSessionRevoked(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return false;
+        try
+        {
+            string cacheKey = $"{AccountCachingCode.PrefixCachingRevokedSession}{sessionId}";
+            var res = await _redisCachingFactoryWrapper.SetAsBaseResult(
+                cacheKey,
+                "1",
+                TimeSpan.FromMinutes(_expirePermissionCacheMinutes));
+            return res?.Status ?? false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> IsSessionRevoked(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return false;
+        try
+        {
+            string cacheKey = $"{AccountCachingCode.PrefixCachingRevokedSession}{sessionId}";
+            var res = await _redisCachingFactoryWrapper.Get(cacheKey);
+            if (res == null || !res.Status)
+                return false;
+
+            string raw = res.Result.Values.FirstOrDefault()?.ValueAsObject.AsEmptyString() ?? string.Empty;
+            return string.Equals(raw, "1", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    #endregion Session Revocation
 }

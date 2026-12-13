@@ -320,6 +320,13 @@ public class AuthenticationService : CommonService, IAuthenticationService
     {
         return await CommonProcess<AccountLoginRModel>(async (response) =>
         {
+            if (!string.IsNullOrWhiteSpace(query.SessionId) &&
+                await redisRepository.IsSessionRevoked(query.SessionId))
+            {
+                response.SetFail("SessionId does not match");
+                return;
+            }
+
             List<AccountLoginRModel>?
                 accountInfoObjects =
                     await authenticationStorageAdapter.AccountLoginInfoGetByRefreshToken(query.RefreshToken);
@@ -331,7 +338,9 @@ public class AuthenticationService : CommonService, IAuthenticationService
             }
 
             AccountLoginRModel accountRModel = accountInfoObjects.First();
-            if (accountRModel.SessionId != query.SessionId || accountRModel.TokenStatus != ETokenStatus.Active)
+            if (accountRModel.SessionId != query.SessionId ||
+                accountRModel.TokenStatus != ETokenStatus.Active ||
+                await redisRepository.IsSessionRevoked(accountRModel.SessionId))
             {
                 response.SetFail("SessionId does not match");
                 return;
@@ -372,6 +381,8 @@ public class AuthenticationService : CommonService, IAuthenticationService
                 return;
             }
 
+            await redisRepository.MarkSessionRevoked(accountRModel.SessionId);
+
             response.Data = accountLoginRModel;
             response.SetSuccess();
         });
@@ -382,6 +393,23 @@ public class AuthenticationService : CommonService, IAuthenticationService
     {
         return await CommonProcess<AccountLoginRModel>(async (response) =>
         {
+            if (!string.IsNullOrWhiteSpace(query.SessionId) &&
+                await redisRepository.IsSessionRevoked(query.SessionId))
+            {
+                response.Data = new AccountLoginRModel
+                {
+                    AccountId = Guid.Empty,
+                    UserName = string.Empty,
+                    Password = string.Empty,
+                    AuthType = EAuthentication.WebApp,
+                    LoginType = ELoginType.Default,
+                    SessionId = query.SessionId,
+                    TokenStatus = ETokenStatus.Inactive
+                };
+                response.SetSuccess();
+                return;
+            }
+
             AccountLoginRModel? accountLoginInfoRModel =
                 await authenticationStorageAdapter.AccountLoginInfoGetBySessionId(query.SessionId);
             if (accountLoginInfoRModel == null)
@@ -449,10 +477,24 @@ public class AuthenticationService : CommonService, IAuthenticationService
     {
         return await CommonProcess<string>(async (response) =>
         {
+            if (string.IsNullOrWhiteSpace(query.SessionId))
+            {
+                response.SetFail("Invalid Token");
+                return;
+            }
+
             AccountLoginRModel? accountLoginInfoRModel =
                 await authenticationStorageAdapter.AccountLoginInfoGetBySessionId(query.SessionId);
             if (accountLoginInfoRModel == null)
             {
+                if (!string.IsNullOrWhiteSpace(query.ProcessUId))
+                {
+                    await redisRepository.MarkSessionRevoked(query.SessionId);
+                    response.Data = "Logout successful";
+                    response.SetSuccess();
+                    return;
+                }
+
                 response.SetFail("Invalid Token");
                 return;
             }
@@ -475,6 +517,8 @@ public class AuthenticationService : CommonService, IAuthenticationService
                 }
             }
 
+            await redisRepository.MarkSessionRevoked(accountLoginInfoRModel.SessionId);
+
             response.Data = "Logout successful";
             response.SetSuccess();
         });
@@ -486,6 +530,10 @@ public class AuthenticationService : CommonService, IAuthenticationService
         {
             AccountLoginRModel accountLoginRModel = @event.ToObject();
             AccountLogin domain = new AccountLogin(accountLoginRModel);
+            if (await redisRepository.IsSessionRevoked(@event.SessionId))
+            {
+                domain.Logout();
+            }
             if (!((await baseRepository.Add([domain]))?.Status ?? false))
             {
                 response.SetFail($"AccountLoginInfo save login fail");

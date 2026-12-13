@@ -7,6 +7,7 @@ using Common.Extensions.NpOn.CommonMode;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Net.Http.Headers;
 
 namespace Common.Applications.ApplicationsExtensions.NpOn.TokenValidatorExtUse.Middlewares;
@@ -83,6 +84,19 @@ public class TokenValidationMiddleware(RequestDelegate next)
             context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
             await context.Response.WriteAsync("Invalid or expired token.");
             return;
+        }
+
+        var sessionClient = context.RequestServices?.GetService<IAuthenticationSessionClient>();
+        if (sessionClient is not null)
+        {
+            AuthenticatedUserInfo? sessionInfo =
+                await sessionClient.GetLogonInfoBySessionIdAsync(tokenSessionId, context.RequestAborted);
+            if (sessionInfo is not null && sessionInfo.TokenStatus != SecurityClaimConstants.ActiveTokenStatus)
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+                await context.Response.WriteAsync("Session has been revoked or logged out.");
+                return;
+            }
         }
 
         await next(context);

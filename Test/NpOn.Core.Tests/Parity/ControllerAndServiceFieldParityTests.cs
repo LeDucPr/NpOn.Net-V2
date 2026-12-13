@@ -349,6 +349,12 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
         Assert.True(logoutRes!.Status);
         Assert.Equal("Logout successful", logoutRes.Data);
 
+        var postLogoutProbe = await http.PostAsync("/api/AccountInfo/GetAccountInfo", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, postLogoutProbe.StatusCode);
+
+        // Switch to the active gRPC login token for remaining AccountGroup & AccountInfo sections
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", codeFirstLogin.Data!.Model.Token);
+
         // --- B. NpOn.SSO AccountGroupController (3 REST Actions) ---
         var groupAddRes = await (await http.PostAsJsonAsync("/api/AccountGroup/AddOrChangeGroupAndMember", new AccountGroupAddOrChangeRequest
         {
@@ -1472,6 +1478,12 @@ public sealed class ControllerAndServiceFieldParityTests(ITestOutputHelper outpu
 
         public Task<CommonResponse<string>> LogOut(MicroServices.Account.Contracts.NpOn.AccountServiceCommand.Queries.AccountLogoutQuery query)
         {
+            if (!string.IsNullOrWhiteSpace(query.SessionId) &&
+                state.LoginsBySession.TryGetValue(query.SessionId, out var model))
+            {
+                model.TokenStatus = ETokenStatus.Inactive;
+            }
+
             var resp = new CommonResponse<string> { Data = "Logout successful" };
             resp.SetSuccess();
             return Task.FromResult(resp);
